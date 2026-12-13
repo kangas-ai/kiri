@@ -64,7 +64,9 @@ Publishing took 2.3% longer than the empty-target Cargo command. The restore too
 
 All five repetitions matched on build inputs and projected target inventories across all four states. Each Kiri reader matched its writer's recipe, manifest and inventory, with zero compiler invocations, probes, intermediate unit reads or uploads. Retained-target Cargo rebuilt one of 402 units every time. **This wasn't a comparison against a Cargo no-op.**
 
-Independent cold builds produced different manifests despite identical recipe digests. We haven't established whether the differences are in the output bytes or metadata. Matching inventories alone doesn't prove byte-for-byte reproducibility.
+A follow-up Cargo fingerprint trace showed why the application rebuilt. Its build script watched a generated permissions directory that it also updated. Cargo saw the directory as newer than the script output, reran the script and rebuilt the binary. The retained-target timing reflects this application behavior, not a general advantage over warm Cargo.
+
+Across the five independent cold builds, all 86 output paths matched. Only `kiri.inventory` differed, and only in `omitted_bytes`, a count of bytes excluded from the published outputs. That changed the manifest digests. The binaries, libraries and other published build outputs were byte-identical across these runs.
 
 ## 2026-12-13 — Ten-member workspace: first verified local restore
 
