@@ -75,4 +75,6 @@ Use a new absolute path for the build destination. On a writer, add `--kiri-cont
 
 ## Contributing
 
+See the [compatibility matrix and roadmap](ROADMAP.md) and [contributor guide](CONTRIBUTING.md) for setup and first steps.
+
 A small workspace that exposes a wrong result or an unnecessary rebuild is especially useful. Include the Cargo and Kiri commands, toolchain version, cache state and what you expected to happen. For performance reports, include the plain Cargo baseline and say whether you kept `target/` between runs. Please remove private source, paths and credentials before sharing.
