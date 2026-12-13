@@ -132,6 +132,14 @@ For a small publication (240 payload bytes), the peer saw one `FindMissingBlobs`
 
 The combined build also passed the Cargo output comparison and both SDK-backed edit fixtures. This measures protocol behavior, not network latency, live cache compatibility or remote execution performance.
 
+## 2026-12-13 — Reusing a locked registry dependency after a library edit
+
+A development build initially rejected a Cargo metadata input from a vendored registry crate. After adding separate verification of the crate's `.rmeta` and `.rlib` outputs, five unit tests and the unchanged integration fixture passed offline on Linux ARM64 with Rust 1.94.0.
+
+With `itoa` 1.0.19 vendored, fresh Cargo compiled four units. Initial Kiri capture and replay took eight compiler invocations. After editing a local library, fresh Cargo again compiled four units; Kiri compiled two, reusing the registry dependency and the unchanged sibling library. The edit read two unit blobs (279,426 bytes), or five objects (287,635 bytes) including cache bookkeeping. Both revisions then restored without compilation.
+
+A bad lockfile and missing inputs prevented publication. Separate dynamic build-script and procedural-macro examples delegated edits to Cargo with no intermediate unit reads. This is one local fixture, not a speed comparison or general registry support.
+
 ## Reading future entries
 
 Each entry should identify the tested revision or development status, workload, cache state, timing boundary, sample count and correctness checks. Keep failed attempts alongside follow-ups. A remote result needs independent retrieval evidence; a speed comparison needs matched workloads and repeated runs.
