@@ -79,6 +79,21 @@ After correcting the harness, we checked the ten workspace members against Cargo
 
 The reader matched the writer's recipe, manifest and inventory. It read no intermediate units. This is one writer/reader pair, not a comparison with plain Cargo. Neither build experiment measured edits, test execution or a remote cache.
 
+## 2026-12-13 — Five matched local runs on the ten-member workspace
+
+**Keep a warm Cargo target when you have one.** On unchanged source, restoring 4.84 GB with an unpublished Kiri build was 13.4× faster than building from scratch, but took 81× as long as letting Cargo reuse its existing target.
+
+| `build --workspace --all-targets` | Median command time | Range |
+| --- | ---: | ---: |
+| Cargo, empty target | 424.477 s | 422.138–431.184 s |
+| Cargo, retained target | 0.392 s | 0.391–0.394 s |
+| Kiri, cold build and local publication | 480.009 s | 473.038–491.655 s |
+| Kiri, local restore into an empty destination | 31.691 s | 28.132–32.245 s |
+
+We alternated order on one Linux ARM64 host with three build jobs. Each repetition used a new store. A separate reader process on the same host restored the outputs without compiler calls, probes or intermediate unit reads. Including harness setup, the restore took about 40 seconds. Cold publication added 13% over empty-target Cargo by command time.
+
+All four output inventories matched in each repetition, and each reader matched its writer's manifest. Cargo reported all 341 units fresh on every retained-target run. This measures neither source edits nor remote caching.
+
 ## 2026-12-13 — Local SDK prototype: synthetic test passed
 
 One offline regression test passed on Linux ARM64 with Rust 1.94.0. It checked that two builds from equivalent synthetic inputs produced the same SDK identity and that the prototype rejected tampering. The unpublished release binary built successfully. Its `sdk doctor` command detected bubblewrap and an unprivileged user but reported `sandbox_qualified: false`. No real SDK was installed or used to compile a project in this test.
