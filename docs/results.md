@@ -100,6 +100,15 @@ All four output inventories matched in each repetition, and each reader matched 
 
 One offline regression test passed on Linux ARM64 with Rust 1.94.0. It checked that two builds from equivalent synthetic inputs produced the same SDK identity and that the prototype rejected tampering. The unpublished release binary built successfully. Its `sdk doctor` command detected bubblewrap and an unprivileged user but reported `sandbox_qualified: false`. No real SDK was installed or used to compile a project in this test.
 
+## 2026-12-13 — Focused offline checks on Linux ARM64
+
+We tested separate unpublished development builds with Rust 1.94.0, no network and a fresh target per revision. The initial failures below were assertion failures, not build or setup errors.
+
+- **Planner:** Two new tests initially failed because an edit invalidated an unaffected unit. Both passed after the change, alongside seven demand tests. The edit comparisons used a model, not a real workspace build.
+- **Local storage:** Five new tests failed before the change and passed afterward. They cover verification during transfer, corrupt objects, writable aliases, linked files and partial exports. The existing SDK-backed test covering cold builds, hits, a library edit and fresh failures also passed. We haven't remeasured workspace restore time with this change.
+- **Ordinary checkout:** One unprivileged test passed for retained targets, dirty inputs and fallback on a simple package without a configured cache policy.
+- **Remote execution:** All 34 tests with the feature enabled passed offline. No live worker was contacted.
+
 ## Reading future entries
 
 Each entry should identify the tested revision or development status, workload, cache state, timing boundary, sample count and correctness checks. Keep failed attempts alongside follow-ups. A remote result needs independent retrieval evidence; a speed comparison needs matched workloads and repeated runs.
