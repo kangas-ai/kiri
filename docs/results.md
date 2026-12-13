@@ -146,6 +146,14 @@ An opt-in `RUSTC_WRAPPER` prototype built successfully in release mode. All thre
 
 Cargo still controlled recompilation. The wrapper did not read or publish cached artifacts, and these tests do not establish a speedup.
 
+## 2026-12-13 — Reusing retained outputs without fetching them again
+
+On Linux ARM64 with Rust 1.94.0, both new checks initially failed because the retain option was unsupported. The updated development build passed seven local storage tests and three SDK-backed integration tests, including nine expected refusals of invalid reuse attempts.
+
+For a small workspace build, ordinary restoration read seven objects and copied 20,811 bytes. Each of two retained hits read only the 1,181-byte manifest from the cache, hashed all 20,811 bytes already on disk and wrote no payload bytes. Total times were 4.712 and 4.542 seconds versus 4.726 seconds for one ordinary restore. This demonstrates less copying, not a meaningful speedup.
+
+The retained test executable still needed a private copy. Kiri verified and staged 6,384,360 bytes, launched the test again and reproduced the expected failure without fetching executable bytes from the cache.
+
 ## Reading future entries
 
 Each entry should identify the tested revision or development status, workload, cache state, timing boundary, sample count and correctness checks. Keep failed attempts alongside follow-ups. A remote result needs independent retrieval evidence; a speed comparison needs matched workloads and repeated runs.
