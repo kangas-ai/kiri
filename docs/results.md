@@ -124,6 +124,14 @@ In a three-crate fixture, we changed only the application's test assertion to ex
 
 Both hits ran the test again. A separate comparison also passed: the planner's retention predictions matched byte comparisons of cold Cargo products across the fixture edits. These are correctness checks, not a timing comparison against retained Cargo or evidence of registry dependency reuse.
 
+## 2026-12-13 — Cache publication against an in-memory REAPI peer
+
+Five transport assertions failed on the baseline and passed on the updated development build. We ran both offline on Linux ARM64 with Rust 1.94.0 after correcting a missing dependency edge in the test lockfile. The initial locked runs stopped before executing any tests.
+
+For a small publication (240 payload bytes), the peer saw one `FindMissingBlobs`, one `BatchUpdateBlobs` and one `UpdateActionResult`. When the peer acknowledged only part of the upload, Kiri sent no action-cache update. A read-only client attempting to publish made no calls. With 32 concurrent storage requests, the client peaked at eight in-flight calls.
+
+The combined build also passed the Cargo output comparison and both SDK-backed edit fixtures. This measures protocol behavior, not network latency, live cache compatibility or remote execution performance.
+
 ## Reading future entries
 
 Each entry should identify the tested revision or development status, workload, cache state, timing boundary, sample count and correctness checks. Keep failed attempts alongside follow-ups. A remote result needs independent retrieval evidence; a speed comparison needs matched workloads and repeated runs.
