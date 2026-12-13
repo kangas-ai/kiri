@@ -53,4 +53,4 @@ On a developer machine with an intact `target/`, plain Cargo may already be fast
 
 **Still to prove:** safe fine-grained reuse across build scripts, procedural macros and native toolchains; repeatable cross-machine performance; and distributed execution. For example, a procedural macro can read a file outside its package. If that read isn't captured or prevented, a seemingly valid hit can return the wrong program. Avoiding a download is never worth accepting a stale result.
 
-Read [how an invocation works](architecture.md), [how the planner selects work](planner.md), or [how to compare performance](performance.md). To reproduce the fixture, start with the [qualification runbook](qualification.md).
+Read [how an invocation works](architecture.md), [how the planner selects work](planner.md), or [how to compare performance](performance.md). To reproduce the fixture, start with [Testing Kiri](qualification.md).

@@ -33,7 +33,13 @@ The SDK lacked Git and could not resolve `localhost` despite working loopback. A
 
 With Git and local hostname resolution available in the sealed SDK, the same library test target went from 908 passing and 35 failing to **936 passing and 7 failing**, with 3 ignored in both runs. These are individual runs, not a timing comparison.
 
-Five failures reported a missing process counter from `/proc/stat`, which the sandbox masks. Another test tried to create a nested user namespace, which the sandbox disables. The seventh reported an interrupted system call; the cause is unresolved. The restrictions remain in place. A matched uncached control is pending, so these results do not establish parity on the revised SDK.
+Five failures reported a missing process counter from `/proc/stat`, which the sandbox masks. Another test tried to create a nested user namespace, which the sandbox disables. The seventh reported an interrupted system call; the cause is unresolved. The restrictions remain in place. The initial run had no matched control.
+
+### 2026-12-13 — Library follow-up: comparison failed
+
+The automated comparison rejected the cache hit and uncached control: it counted 960 and 961 result lines respectively. The hit compiled nothing; the control made 107 compiler invocations. Both runs failed.
+
+In two more pairs of runs, we compared individual test names and outcomes directly. Both controls and the first hit agreed on all 946 tests (936 passed, 7 failed, 3 ignored). The second hit had 934 passes, 9 failures and 3 ignored tests. The automated counts differ from the per-test counts, and the extra failures remain unexplained. We haven't established equivalence.
 
 ## Reading future entries
 

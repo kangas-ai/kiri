@@ -28,4 +28,4 @@ A compiler wrapper normally sees a command after the build system decides to iss
 
 The inspiration from [Siso](https://chromium.googlesource.com/build/+/refs/heads/main/siso/) is to use knowledge of the build graph to avoid work. Kiri does not require Ninja files, Bazel rules or a reproxy daemon. Cargo remains the source of the compiler commands; Kiri does not implement a replacement package resolver.
 
-Continue with [the planner](planner.md), [cache protocol and trust](cache.md), [measuring performance](performance.md), or [the remote execution design](remote-execution.md). For commands and setup, use the [qualification runbook](qualification.md).
+Continue with [the planner](planner.md), [cache protocol and trust](cache.md), [measuring performance](performance.md), or [the remote execution design](remote-execution.md). For commands and setup, use [Testing Kiri](qualification.md).

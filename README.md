@@ -2,7 +2,9 @@
 
 **Fast Rust builds. Keep Cargo.**
 
-Rust developers shouldn't have to adopt a different build system to share build artifacts across machines. Kiri is a demand-driven build accelerator for Cargo, written in Rust and inspired by Chromium's [Siso](https://chromium.googlesource.com/build/+/refs/heads/main/siso/).
+Kiri is a demand-driven build accelerator for Cargo, written in Rust and inspired by Chromium's [Siso](https://chromium.googlesource.com/build/+/refs/heads/main/siso/). It can reuse build artifacts locally or share them through a cache that speaks the [Remote Execution API](https://github.com/bazelbuild/remote-apis).
+
+**Remote build execution (RBE) is optional.** You can use a shared cache without running a single worker. Today Kiri compiles locally; [distributed compilation](docs/remote-execution.md) is in development.
 
 Keep your `Cargo.toml` and `Cargo.lock`. There's no second set of build rules to maintain.
 
@@ -48,7 +50,7 @@ We publish [results, including failures](docs/results.md), alongside [how we mea
 
 ## Try Kiri
 
-Start with the [qualification guide](docs/qualification.md) to set up a runner or reproduce the offline test. The offline test needs the sandbox and SDK, but no cache server or credentials.
+Start with [Testing Kiri](docs/qualification.md). You can build Kiri and run its regular tests with Cargo alone. Running a project through Kiri still requires a custom Linux SDK that isn’t bundled with the repo.
 
 On a configured runner, the **runner policy selects the source snapshot**, not your current directory. Uncommitted edits in your checkout aren't picked up automatically.
 

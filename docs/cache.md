@@ -29,4 +29,4 @@ A hash verifies the bytes match a reference. It **does not authenticate the auth
 
 The `offline-proof` feature uses a private local disk store instead of the authenticated transport. It exercises lookup, publication and integrity without a service. It cannot prove network interoperability, server authorization or cross-host behavior.
 
-See the [qualification runbook](qualification.md) for policy and fixture requirements, and [remote execution](remote-execution.md) for the additional trust boundary introduced by workers.
+See [Testing Kiri](qualification.md) for policy and fixture requirements, and [remote execution](remote-execution.md) for the additional trust boundary introduced by workers.

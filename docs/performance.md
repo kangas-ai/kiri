@@ -1,6 +1,6 @@
 # Measuring Kiri
 
-[Results](results.md) · [Architecture](architecture.md) · [Qualification runbook](qualification.md)
+[Results](results.md) · [Architecture](architecture.md) · [Testing Kiri](qualification.md)
 
 Measure the time to the same usable result. A cache lookup, a restored binary, an exported workspace and a completed test run are four different finish lines.
 
