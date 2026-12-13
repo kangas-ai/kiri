@@ -1,6 +1,6 @@
 # Reproducible build environments
 
-Kiri's SDK is the set of tools, headers and libraries a build can see. The goal is simple: **you build the SDK from a recipe you can inspect.** Keep it on your machine, rebuild it in CI or share it through infrastructure you control. No Kiri-operated server or account is required.
+Kiri's SDK is the set of tools, headers and libraries a build can see. The goal is simple: **you build the SDK from a recipe you can inspect.** Keep it on your machine, rebuild it in CI or share it through infrastructure you control.
 
 ## What works today
 
