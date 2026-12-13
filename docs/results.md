@@ -109,6 +109,21 @@ We tested separate unpublished development builds with Rust 1.94.0, no network a
 - **Ordinary checkout:** One unprivileged test passed for retained targets, dirty inputs and fallback on a simple package without a configured cache policy.
 - **Remote execution:** All 34 tests with the feature enabled passed offline. No live worker was contacted.
 
+## 2026-12-13 — An application edit reused both libraries
+
+In a three-crate fixture, we changed only the application's test assertion to expect 8 instead of 7. A stale executable would have passed. An unpublished Kiri build ran offline on Linux ARM64 with Rust 1.94.0 and a local store.
+
+| Operation | Compiler invocations | Test result |
+| --- | ---: | --- |
+| Initial Kiri calibration and publication | 6 | Passed |
+| Edited application, fresh Cargo target | 3 | Failed as intended |
+| Edited application, read-only lookup before publication | 0 | Miss, no test launched |
+| Edited application, Kiri reusing both libraries | 1 | Failed as intended |
+| Edited application, Kiri final hit | 0 | Failed as intended |
+| Original application, Kiri final hit | 0 | Passed |
+
+Both hits ran the test again. A separate comparison also passed: the planner's retention predictions matched byte comparisons of cold Cargo products across the fixture edits. These are correctness checks, not a timing comparison against retained Cargo or evidence of registry dependency reuse.
+
 ## Reading future entries
 
 Each entry should identify the tested revision or development status, workload, cache state, timing boundary, sample count and correctness checks. Keep failed attempts alongside follow-ups. A remote result needs independent retrieval evidence; a speed comparison needs matched workloads and repeated runs.
