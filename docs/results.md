@@ -49,6 +49,21 @@ An unpublished development build passed 13 tests with default features and 31 wi
 
 The local cache writer published its outputs, but the benchmark rejected an unexpected library. The harness counted nine explicit workspace members. `cargo metadata --no-deps` reported ten: an in-tree path dependency was also a workspace member. The corrected comparison must check that library in every build, not discard it. The rejected sample isn't a timing result.
 
+## 2026-12-13 — Local application builds: five preliminary runs
+
+We built one application at an unchanged revision on a Linux ARM64 host with three Cargo jobs. Each repetition used a new local store. A fresh reader process restored the writer's output into a new destination on the same host. We alternated whether Cargo or the unpublished Kiri build ran first.
+
+| Operation | Median command time | Range |
+| --- | ---: | ---: |
+| Cargo, empty target | 75.102 s | 74.973–75.580 s |
+| Cargo, retained target | 9.369 s | 9.335–9.382 s |
+| Kiri, build and publish locally | 76.828 s | 76.504–79.883 s |
+| Kiri, local restore | 0.946 s | 0.939–0.948 s |
+
+Publishing took 2.3% longer than the empty-target Cargo command. The restore took less than a second **inside the harness**, but about six seconds including the source snapshot and preflight. The harness ran both Cargo commands in one invocation, so we don't have a separate end-to-end retained-target time.
+
+All application commands succeeded. Cross-checking the output inventories and determining what Cargo rebuilt with its retained target are still pending. These timings don't measure edits, test execution or a remote cache. The separate workspace benchmark above has no valid Kiri comparison yet.
+
 ## Reading future entries
 
 Each entry should identify the tested revision or development status, workload, cache state, timing boundary, sample count and correctness checks. Keep failed attempts alongside follow-ups. A remote result needs independent retrieval evidence; a speed comparison needs matched workloads and repeated runs.
