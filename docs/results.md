@@ -41,6 +41,14 @@ The automated comparison rejected the cache hit and uncached control: it counted
 
 In two more pairs of runs, we compared individual test names and outcomes directly. Both controls and the first hit agreed on all 946 tests (936 passed, 7 failed, 3 ignored). The second hit had 934 passes, 9 failures and 3 ignored tests. The automated counts differ from the per-test counts, and the extra failures remain unexplained. We haven't established equivalence.
 
+## 2026-12-13 — Remote execution prototype: offline tests passed
+
+An unpublished development build passed 13 tests with default features and 31 with `remote-execution` enabled. Both release binaries built on Linux ARM64 with Rust 1.94.0, a fresh target directory and the locked dependencies. Each configuration ran once, without network access. No worker ran a compilation, so these results don't establish remote execution or live cache hits.
+
+## 2026-12-13 — Workspace benchmark: first sample rejected
+
+The local cache writer published its outputs, but the benchmark rejected an unexpected library. The harness counted nine explicit workspace members. `cargo metadata --no-deps` reported ten: an in-tree path dependency was also a workspace member. The corrected comparison must check that library in every build, not discard it. The rejected sample isn't a timing result.
+
 ## Reading future entries
 
 Each entry should identify the tested revision or development status, workload, cache state, timing boundary, sample count and correctness checks. Keep failed attempts alongside follow-ups. A remote result needs independent retrieval evidence; a speed comparison needs matched workloads and repeated runs.
