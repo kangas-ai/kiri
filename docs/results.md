@@ -29,6 +29,12 @@ The observed wall-time ratio was about **52× for this one partial run**. Other 
 
 The SDK lacked Git and could not resolve `localhost` despite working loopback. A separate test also reported `Text file busy`. The next check is to repeat the writer, fresh reader and control with the corrected SDK and require a passing suite. A separate library test run also stopped early (908 passed, 35 failed, 3 ignored); it is not included in the table.
 
+### 2026-12-13 — Library follow-up: seven failures remain
+
+With Git and local hostname resolution available in the sealed SDK, the same library test target went from 908 passing and 35 failing to **936 passing and 7 failing**, with 3 ignored in both runs. These are individual runs, not a timing comparison.
+
+Five failures reported a missing process counter from `/proc/stat`, which the sandbox masks. Another test tried to create a nested user namespace, which the sandbox disables. The seventh reported an interrupted system call; the cause is unresolved. The restrictions remain in place. A matched uncached control is pending, so these results do not establish parity on the revised SDK.
+
 ## Reading future entries
 
 Each entry should identify the tested revision or development status, workload, cache state, timing boundary, sample count and correctness checks. Keep failed attempts alongside follow-ups. A remote result needs independent retrieval evidence; a speed comparison needs matched workloads and repeated runs.
