@@ -1,0 +1,34 @@
+# Kiri qualification results
+
+[How to reproduce the fixture](qualification.md) · [How to read timings](performance.md) · [Architecture](architecture.md)
+
+## 2026-12-13 — Local disk cache
+
+**A fresh reader ran tests without compiling.** On a three-crate fixture, the reader didn't need the intermediate libraries at all. On a larger workspace, the reader reproduced the same failures as an uncached Cargo run. Neither experiment measured remote caching or remote execution.
+
+### Three-crate fixture: passed
+
+The tested source matches [the initial public snapshot](https://github.com/kschzt/kiri/tree/8c27ac4afb). On Linux ARM64 with Rust 1.94.0, the default all-targets tests passed 11/11. With `offline-proof`, 11 passed and one integration test was ignored by default. Running that test separately passed in 84 seconds, including setup and multiple scenarios.
+
+The [integration test](../tests/offline.rs) left only the final action entry, manifest and executable in the store. A new reader made **one lookup and two object reads**, with no intermediate reads, compiler invocations or uploads. The test program ran and passed. Changing a leaf so the assertion should fail produced a fresh failure on restore, just as it did under Cargo. Missing and corrupt objects were rejected.
+
+### Workspace: failure parity passed; full suite incomplete
+
+This diagnostic used an unpublished development build, a private workspace and `test --workspace --tests`. Both runs used the same source, isolated Linux ARM64 SDK, Rust 1.94.0 and three Cargo jobs. The reader started with the local disk store but no retained build target. The control ran uncached Cargo through the proof harness, not a bare Cargo command.
+
+| Observation | Uncached control | Local cache hit |
+| --- | ---: | ---: |
+| Wall time through failure | 1,886.9 s | 36.3 s |
+| Compiler invocations | 330 | 0 |
+| Test results compared | 1,812 | 1,812 |
+| Failures | 21 | 21 |
+
+The recipe, artifact inventory and test-result digests matched. The reader retrieved 2.18 GB of payload. A separate restore reported artifacts ready in 7.3 seconds, **before** running tests. That is not the wall time in the table.
+
+The observed wall-time ratio was about **52× for this one partial run**. Other work overlapped the control. Both runs stopped early, and neither measured retained-target Cargo. This is evidence that the cached programs reproduced the failures, not an estimate of typical speedup.
+
+The SDK lacked Git and could not resolve `localhost` despite working loopback. A separate test also reported `Text file busy`. The next check is to repeat the writer, fresh reader and control with the corrected SDK and require a passing suite. A separate library test run also stopped early (908 passed, 35 failed, 3 ignored); it is not included in the table.
+
+## Reading future entries
+
+Each entry should identify the tested revision or development status, workload, cache state, timing boundary, sample count and correctness checks. Keep failed attempts alongside follow-ups. A remote result needs independent retrieval evidence; a speed comparison needs matched workloads and repeated runs.

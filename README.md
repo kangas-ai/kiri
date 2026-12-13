@@ -31,6 +31,7 @@ Kiri is written in Rust. It runs builds locally and speaks the Remote Execution 
 - [Architecture](docs/architecture.md) — follow a request from source snapshot to fresh test verdict.
 - [Planner](docs/planner.md) — recipe identities, dependency pruning and the limits of unit replay.
 - [Cache and trust](docs/cache.md) — REAPI, local storage and who can publish executable code.
+- [Results](docs/results.md) — measured outcomes, failed trials and what remains unproven.
 - [Performance](docs/performance.md) — read receipts and compare equivalent builds.
 - [Remote execution](docs/remote-execution.md) — proposed worker protocol, not a shipped feature.
 
