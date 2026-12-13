@@ -1,0 +1,37 @@
+# Kiri engineering principles
+
+These principles guide design and review. They describe the standard we're aiming for. The [architecture](architecture.md) describes what works today, and the [results log](results.md) records what we've verified.
+
+## Correctness comes first
+
+A cache miss costs time. A false hit can ship the wrong program. If Kiri can't account for an input, decline reuse and explain why. For example, a build script may change behavior when a previously absent file appears. Hashing only the files it read last time won't catch that change.
+
+For every new reuse path, show a hit and a change that must invalidate it. Compare against uncached Cargo. For tests, include a change that turns a pass into a failure. Cache the executable and run it again; never reuse yesterday's verdict.
+
+## Keep Cargo familiar
+
+A project shouldn't need a second set of build definitions to get faster builds. Respect Cargo's dependency resolution, features and profiles. If Kiri can't preserve the meaning of an option, reject it clearly rather than silently dropping it.
+
+## Make local use worthwhile
+
+A developer working alone should benefit without an account, a server or a subscription. Keep the local path useful in its own right. Compare it with Cargo using a retained `target/`, not just with a cold build. Today the [offline proof](qualification.md) still requires a configured runner and SDK.
+
+## Keep the backend replaceable
+
+Use standard REAPI services for shared storage. Keep provider-specific behavior out of the planner and make remote execution optional. Document which backends have actually been tested. A client that speaks the protocol hasn't necessarily proved interoperability.
+
+Treat permission to publish executable artifacts as a trust decision. A matching digest verifies bytes, not who produced them. Keep credentials outside build and test processes. See [cache and trust](cache.md).
+
+## Measure the work the user cares about
+
+Time the command through usable outputs or a fresh test verdict. Include preparation, publication, transfer and materialization costs where they apply. If the goal is to avoid intermediate downloads, count the reads or remove the intermediates and repeat the trial.
+
+Publish the [method](performance.md), workload, baseline, sample count and limitations alongside the numbers. Record regressions and losing comparisons as well as wins. Keep failed trials visible when a later fix succeeds.
+
+## Make the design easy to challenge
+
+A contributor should be able to follow a cache decision from a small example to the code and its tests. When a change introduces a new assumption, document why it is safe, how to reproduce the behavior, and when Kiri refuses reuse. Keep those notes close to the [planner](planner.md) or [cache protocol](cache.md) they describe.
+
+## Choose permissive licensing
+
+The goal is permissive licensing so developers can use and improve Kiri across a wide range of projects. No license has been selected yet. This statement of intent does not grant a license.
