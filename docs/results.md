@@ -79,6 +79,10 @@ After correcting the harness, we checked the ten workspace members against Cargo
 
 The reader matched the writer's recipe, manifest and inventory. It read no intermediate units. This is one writer/reader pair, not a comparison with plain Cargo. Neither build experiment measured edits, test execution or a remote cache.
 
+## 2026-12-13 — Local SDK prototype: synthetic test passed
+
+One offline regression test passed on Linux ARM64 with Rust 1.94.0. It checked that two builds from equivalent synthetic inputs produced the same SDK identity and that the prototype rejected tampering. The unpublished release binary built successfully. Its `sdk doctor` command detected bubblewrap and an unprivileged user but reported `sandbox_qualified: false`. No real SDK was installed or used to compile a project in this test.
+
 ## Reading future entries
 
 Each entry should identify the tested revision or development status, workload, cache state, timing boundary, sample count and correctness checks. Keep failed attempts alongside follow-ups. A remote result needs independent retrieval evidence; a speed comparison needs matched workloads and repeated runs.
