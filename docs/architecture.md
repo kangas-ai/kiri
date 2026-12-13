@@ -1,0 +1,31 @@
+# How Kiri builds a result
+
+Suppose you ask for `cargo kiri test --workspace --tests` on a clean runner. You need the test programs and their runtime files. You don't need a copy of every library that went into the linker, and yesterday's passing verdict doesn't answer today's question.
+
+Kiri separates **producing the programs** from **running them**. It can reuse the first step. It always runs the requested tests afresh on a successful restore.
+
+## Follow one invocation
+
+1. **Select the inputs.** [The CLI](../src/main.rs) reads the [runner policy](../src/policy.rs) and [parses the Cargo request](../src/cargo.rs). The configured snapshot supplies the source, not the directory from which you launched Kiri. This is an experimental Linux ARM64 runner setup, not an installer for a developer laptop.
+2. **Ask for the final result.** Kiri derives a recipe for the requested operation and queries the action cache. Preparing that key still costs work: the source and build environment have to be identified.
+3. **On a hit**, fetch and validate the result document, then fetch the outputs it describes. A final hit skips both Cargo compilation and the unit planner. No retained `target/` is required.
+4. **On a miss**, a writer builds locally, records the output inventory and publishes the objects before the cache entry. A strict reader stops instead. A reader silently rebuilding would make a cache trial meaningless.
+5. **Consume the result.** A build can export outputs to a new absolute destination. A test invocation launches the harnesses in isolation. A successful publication followed by a failing test is a valid outcome: Kiri cached a program, not a verdict.
+
+## What decides which commands to run?
+
+| Mode | On a final miss | Useful when |
+| --- | --- | --- |
+| Workspace (default) | Invoke Cargo for the requested operation in a clean sandbox. | Cargo needs to handle features, build scripts, procedural macros or linking. One changed input can invalidate the whole operation. |
+| Unit (`--kiri-units`) | Capture or reuse a restricted Cargo command blueprint, then resolve missing units. | Studying incremental reuse in a supported pure Rust path-library fixture. Initial calibration costs extra compilation. |
+| Control (`--kiri-control`) | A writer invokes uncached Cargo instead of using the result cache. | Checking behavior against Cargo in the same environment. This is not a bare-Cargo timing baseline. |
+
+Workspace mode is not a general per-crate cache. In particular, seeing hundreds of Cargo units in an inventory does not mean Kiri independently scheduled those units.
+
+## Where Kiri fits
+
+A compiler wrapper normally sees a command after the build system decides to issue it. A general execution client such as [reclient](https://github.com/bazelbuild/reclient) can also receive a whole build as a single action. That moves the cache lookup earlier but makes the action coarse. Kiri asks for the final result first and, in unit mode, can ask the same question about individual dependencies after a miss.
+
+The inspiration from [Siso](https://chromium.googlesource.com/build/+/refs/heads/main/siso/) is to use knowledge of the build graph to avoid work. Kiri does not require Ninja files, Bazel rules or a reproxy daemon. Cargo remains the source of the compiler commands; Kiri does not implement a replacement package resolver.
+
+Continue with [the planner](planner.md), [cache protocol and trust](cache.md), [measuring performance](performance.md), or [the remote execution design](remote-execution.md). For commands and setup, use the [qualification runbook](qualification.md).

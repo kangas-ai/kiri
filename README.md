@@ -25,6 +25,14 @@ On a miss, the answer depends on the execution mode:
 
 Kiri is written in Rust. It runs builds locally and speaks the Remote Execution API directly to a content-addressable store and action cache. No remote execution workers are required. The design takes inspiration from [Siso](https://chromium.googlesource.com/build/+/refs/heads/main/siso/).
 
+## Documentation
+
+- [Architecture](docs/architecture.md) — follow a request from source snapshot to fresh test verdict.
+- [Planner](docs/planner.md) — recipe identities, dependency pruning and the limits of unit replay.
+- [Cache and trust](docs/cache.md) — REAPI, local storage and who can publish executable code.
+- [Performance](docs/performance.md) — read receipts and compare equivalent builds.
+- [Remote execution](docs/remote-execution.md) — proposed worker protocol, not a shipped feature.
+
 ## Using Kiri
 
 On a configured runner, Kiri is a Cargo subcommand. The runner policy selects a clean source snapshot, not the current directory.
