@@ -10,6 +10,8 @@ Keep your `Cargo.toml` and `Cargo.lock`. There's no second set of build rules to
 
 > **Experimental.** Kiri currently runs on isolated Linux ARM64 runners with a pinned SDK. It isn't a drop-in tool for an ordinary checkout yet. [See what's been tested.](docs/results.md)
 
+In Finnish, *kiri* is the burst of speed at the end of a race.
+
 ## Build less. Download less.
 
 A fresh CI runner needs to run your tests. Another machine already built the exact test executable. Why download every library used to link it?
