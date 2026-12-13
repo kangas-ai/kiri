@@ -22,7 +22,7 @@ cargo kiri test --workspace --tests
 
 Use a new absolute path for the build output. By default Kiri caches the outputs of the Cargo command as a group. The public [`--kiri-units` experiment](docs/planner.md) can reuse individual compiler outputs on a miss, but is limited to native `test --lib` with pure Rust path dependencies.
 
-**Ordinary Cargo commands are a development goal.** The planned `cargo kiri enable` would opt a checkout into using Kiri with ordinary `cargo build` and `cargo test`. It hasn’t shipped. Only compiler pass-through has been tested privately: Cargo decided what to rebuild, and the wrapper neither read nor published cached artifacts.
+**Ordinary Cargo commands work in a private prototype, not the public client.** In an isolated checkout we ran `cargo kiri enable`, then ordinary `cargo build` and `cargo test`, then `cargo kiri disable`. The wrapper passed compiler calls through unchanged. Cargo decided what to rebuild; Kiri didn’t fetch or publish artifacts in this mode.
 
 ## What changed-revision reuse has shown
 

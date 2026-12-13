@@ -165,6 +165,30 @@ An unpublished Rust prototype passed both offline SDK tests on Linux ARM64 with 
 
 Discovery flagged four possible native requirements for the desktop application: GTK 3, JavaScriptCoreGTK 4.1, libsoup 3 and WebKitGTK 4.1. These are leads for verification, not a resolved list of dependencies. The doctor reported `sandbox_qualified: false`. Neither workspace was built or tested with a newly assembled SDK in this experiment.
 
+## 2026-12-13 — Retained outputs on the ten-member workspace
+
+**Reusing Kiri’s own outputs cut command time by 54%, but retained Cargo was still 34.6× faster.** We repeated `build --workspace --all-targets` on unchanged source with an unpublished development build, Linux ARM64, Rust 1.94.0 and three jobs. All 17 commands matched the normalized artifact inventory.
+
+| Operation | Median external command time | Range |
+| --- | ---: | ---: |
+| Kiri, restore to a fresh destination | 30.034 s | 29.983–30.055 s |
+| Kiri, verify retained outputs | 13.776 s | 13.766–13.793 s |
+| Cargo, retained target | 0.398 s | 0.395–0.415 s |
+
+One Kiri seed (478.378 s) supplied five pairs of fresh reader processes, alternating which operation ran first. A separate Cargo seed (418.397 s) preceded five retained commands, each with all 341 units fresh. Seeds are not in the medians. External command time includes process teardown but excludes shared setup and separate inventory validation (about 3 s per Kiri command and 6 ms per Cargo command).
+
+Neither Kiri reader compiled anything. Ordinary restoration read 108 objects and copied 4.84 GB. Retained reuse fetched only the 54,039-byte manifest and wrote no payload, but still read and hashed all 4.84 GB locally. The scratch filesystem was RAM-backed and the page cache warm. These are not disk throughput, network or changed-source measurements.
+
+## 2026-12-13 — Project-local Cargo integration
+
+Five offline tests passed on Linux ARM64 with an unpublished wrapper build. A fixture enabled the wrapper, ran ordinary `cargo build` and `cargo test`, then disabled it. Conflicting configuration and user edits were preserved. The wrapper still delegates compilation to the original compiler without caching. No host configuration changed.
+
+## 2026-12-13 — Vendor inventories for two real workspaces
+
+Both exact dependency sets initially failed because upstream crates included package-root `.cargo/config.toml` or `.cargo/audit.toml`. A regression test reproduced the refusal. The updated development build passed all three SDK tests. It hashes these checksum-listed files as data without loading them as configuration.
+
+The same unmodified copies then produced inventory proposals for 264 and 466 packages. Both workspaces rejected the combined directory and each other’s dependency set. These copies came from one source. Independent verification, SDK assembly and real builds remain unproved.
+
 ## Reading future entries
 
 Each entry should identify the tested revision or development status, workload, cache state, timing boundary, sample count and correctness checks. Keep failed attempts alongside follow-ups. A remote result needs independent retrieval evidence; a speed comparison needs matched workloads and repeated runs.
