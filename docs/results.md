@@ -62,7 +62,22 @@ We built one application at an unchanged revision on a Linux ARM64 host with thr
 
 Publishing took 2.3% longer than the empty-target Cargo command. The restore took less than a second **inside the harness**, but about six seconds including the source snapshot and preflight. The harness ran both Cargo commands in one invocation, so we don't have a separate end-to-end retained-target time.
 
-All application commands succeeded. Cross-checking the output inventories and determining what Cargo rebuilt with its retained target are still pending. These timings don't measure edits, test execution or a remote cache. The separate workspace benchmark above has no valid Kiri comparison yet.
+All five repetitions matched on build inputs and projected target inventories across all four states. Each Kiri reader matched its writer's recipe, manifest and inventory, with zero compiler invocations, probes, intermediate unit reads or uploads. Retained-target Cargo rebuilt one of 402 units every time. **This wasn't a comparison against a Cargo no-op.**
+
+Independent cold builds produced different manifests despite identical recipe digests. We haven't established whether the differences are in the output bytes or metadata. Matching inventories alone doesn't prove byte-for-byte reproducibility.
+
+## 2026-12-13 — Ten-member workspace: first verified local restore
+
+After correcting the harness, we checked the ten workspace members against Cargo metadata and required the fixture library in the build output. In one Linux ARM64 run with three jobs, the unpublished Kiri build ran `build --workspace --all-targets` and published 107 payload objects totaling 4.84 GB to a fresh local store.
+
+| Observation | Cold build and publication | Local restore |
+| --- | ---: | ---: |
+| Command time | 480.295 s | 32.073 s |
+| Wall time including harness setup | ~488 s | ~40 s |
+| Compiler invocations | 353 | 0 |
+| Compiler probes | 5 | 0 |
+
+The reader matched the writer's recipe, manifest and inventory. It read no intermediate units. This is one writer/reader pair, not a comparison with plain Cargo. Neither build experiment measured edits, test execution or a remote cache.
 
 ## Reading future entries
 
