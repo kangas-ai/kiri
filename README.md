@@ -68,6 +68,7 @@ Use a new absolute path for the build destination. On a writer, add `--kiri-cont
 
 - [Why Kiri?](docs/why-kiri.md) — where existing tools fit and when looking up the final output saves work.
 - [Architecture](docs/architecture.md) — follow a request from source snapshot to fresh test verdict.
+- [Reproducible build environments](docs/sdk.md) — the SDK Kiri needs today and the plan for building your own.
 - [Planner](docs/planner.md) — how Kiri identifies recipes and decides which dependencies to visit.
 - [Cache and trust](docs/cache.md) — how artifacts move and who can publish executable code.
 - [Engineering principles](docs/principles.md) — how we make design decisions and evaluate changes.

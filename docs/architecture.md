@@ -4,6 +4,8 @@ Suppose you ask for `cargo kiri test --workspace --tests` on a clean runner. You
 
 Kiri separates **producing the programs** from **running them**. It can reuse the first step. It always runs the requested tests afresh on a successful restore.
 
+The [SDK](sdk.md) supplies the compiler, linker and system libraries. Its identity matters even when the source and `Cargo.lock` are unchanged.
+
 ## Follow one invocation
 
 1. **Select the inputs.** [The CLI](../src/main.rs) reads the [runner policy](../src/policy.rs) and [parses the Cargo request](../src/cargo.rs). The configured snapshot supplies the source, not the directory from which you launched Kiri. This is an experimental Linux ARM64 runner setup, not an installer for a developer laptop.
