@@ -2,7 +2,7 @@
 
 **Fast Rust builds. Keep Cargo.**
 
-Kiri is a demand-driven build accelerator for Cargo, written in Rust and inspired by Chromium's [Siso](https://chromium.googlesource.com/build/+/refs/heads/main/siso/). It can reuse build artifacts locally or share them through a cache that speaks the [Remote Execution API](https://github.com/bazelbuild/remote-apis).
+Kiri is a demand-driven build accelerator for Cargo, written in Rust and inspired by Chromium's [Siso](https://chromium.googlesource.com/build/+/refs/heads/main/siso/). You can try Kiri’s [local disk cache](docs/qualification.md#run-the-local-cache-experiment) without a server or an account. To share build artifacts across machines, use a cache that speaks the [Remote Execution API](https://github.com/bazelbuild/remote-apis).
 
 **Remote build execution (RBE) is optional.** You can use a shared cache without running a single worker. Today Kiri compiles locally; [distributed compilation](docs/remote-execution.md) is in development.
 
