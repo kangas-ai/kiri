@@ -1,0 +1,221 @@
+//! Trusted, dedicated Linux runner boundary. No secrets cross into the SDK.
+use anyhow::{ensure, Context, Result};
+use crate::Remote;
+use cargo_kiri::{safe, Blob};
+use serde::Deserialize;
+use std::{collections::BTreeMap, fs::{self, File, Permissions}, os::unix::fs::{MetadataExt, PermissionsExt},
+          path::{Path, PathBuf}, process::Stdio, time::{Duration, UNIX_EPOCH}};
+use tokio::process::Command;
+
+#[cfg(not(feature="offline-proof"))]
+const ROOT: &str = "/etc/gl-hermetic/kiri";
+const SDK: &str = "/opt/gl-hermetic/sdk";
+
+fn valid_scope(scope: &str) -> bool {
+    scope.len() <= 255 && scope.ends_with("/cargo-demand") && scope.split('/').all(|part| {
+        !matches!(part, "" | "." | "..") && part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    })
+}
+
+#[test]
+fn cache_scope_requires_a_dedicated_namespace() {
+    assert!(valid_scope("example/pilot/cargo-demand"));
+    for invalid in ["", "cargo-demand", "/cargo-demand", "a/../cargo-demand", "a//cargo-demand", "a/other"] {
+        assert!(!valid_scope(invalid));
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Policy {
+    pub source: PathBuf,
+    pub commit: String,
+    pub epoch: u64,
+    pub sdk_sha256: String,
+    pub scope: String,
+    #[serde(default)]
+    pub generated_dirs: Vec<String>,
+    #[serde(default)]
+    pub commit_env: Option<String>,
+    pub role: String,
+    endpoint: String,
+    domain: String,
+    pub jobs: usize,
+    pub comparison: Option<Blob>,
+}
+
+#[cfg(not(feature="offline-proof"))]
+fn trusted(file: &str) -> Result<Vec<u8>> {
+    let path = Path::new(ROOT).join(file);
+    ensure!(path.canonicalize()? == path, "policy alias");
+    for node in path.ancestors() {
+        let meta = node.symlink_metadata()?;
+        ensure!(meta.uid() == 0 && meta.mode() & 0o022 == 0, "untrusted policy");
+    }
+    let meta = path.metadata()?;
+    ensure!(meta.is_file() && meta.len() < 128 * 1024, "bad policy input");
+    if file == "client.key" { ensure!(meta.mode() & 0o007 == 0, "public key material"); }
+    Ok(fs::read(path)?)
+}
+
+impl Policy {
+    pub fn load() -> Result<Self> {
+        ensure!(cfg!(all(target_os="linux", target_arch="aarch64")) && unsafe { libc::geteuid() } != 0,
+                "requires unprivileged Linux/aarch64");
+        #[cfg(feature="offline-proof")]
+        let p = Self {
+            source: std::env::var("KIRI_PROOF_SOURCE")?.into(),
+            commit: "0".repeat(40), epoch: 1700000000,
+            sdk_sha256: std::env::var("KIRI_PROOF_SDK")?,
+            scope: "offline/cargo-demand".into(), generated_dirs: vec![], commit_env: None,
+            role: std::env::var("KIRI_PROOF_ROLE")?,
+            endpoint:String::new(),domain:String::new(),jobs:3,comparison:None,
+        };
+        #[cfg(not(feature="offline-proof"))]
+        let p: Self = serde_json::from_slice(&trusted("policy.json")?)?;
+        ensure!(valid_scope(&p.scope) && matches!(p.role.as_str(), "writer" | "reader")
+                && (1..=64).contains(&p.jobs) && (1..=u32::MAX as u64).contains(&p.epoch), "runner policy");
+        if let Some(key) = &p.commit_env {
+            ensure!(key.ends_with("_SOURCE_COMMIT") && key.len() <= 128 &&
+                    key.bytes().all(|b| b.is_ascii_uppercase() || b == b'_' || b.is_ascii_digit()), "invalid commit variable");
+        }
+        for dir in &p.generated_dirs {
+            safe(dir)?;
+            ensure!(!dir.split('/').any(|part| matches!(part, ".git" | ".cargo" | "target")), "invalid generated directory");
+        }
+        ensure!(matches!(p.commit.len(), 40 | 64) && p.commit.bytes().all(|b| b.is_ascii_hexdigit()), "source stamp");
+        Blob { hash: p.sdk_sha256.clone(), size: 0 }.validate()?;
+        ensure!(p.source.canonicalize()? == p.source && p.source.is_dir(), "source path");
+        // The operator binds sdk_sha256 to this specific mount at provisioning.
+        // Never learn a replacement pin from a result, repository, or peer.
+        let mounts = fs::read_to_string("/proc/self/mountinfo")?;
+        let mut found = 0;
+        for line in mounts.lines() {
+            let fields: Vec<_> = line.split_whitespace().collect();
+            ensure!(fields.len() > 5 && !fields[4].starts_with(&format!("{SDK}/")), "nested SDK mount");
+            if fields[4] == SDK {
+                ensure!(fields[3] == "/" && fields[5].split(',').any(|f| f == "ro") && line.contains(" - squashfs "),
+                        "mutable SDK");
+                found += 1;
+            }
+        }
+        ensure!(found == 1, "missing immutable SDK");
+        Ok(p)
+    }
+    pub fn writer(&self) -> bool { self.role == "writer" }
+    #[cfg(feature="offline-proof")]
+    pub async fn remote(&self) -> Result<Remote> {
+        Remote::private(std::env::var("KIRI_PROOF_CACHE")?.into(),self.writer())
+    }
+    #[cfg(not(feature="offline-proof"))]
+    pub async fn remote(&self) -> Result<Remote> {
+        Remote::connect(&self.endpoint, &self.domain, &self.scope, self.writer(), trusted("ca.pem")?,
+                        trusted("client.pem")?, trusted("client.key")?).await
+    }
+}
+
+pub fn stamp(path: &Path, mode: u32, epoch: u64) -> Result<()> {
+    fs::set_permissions(path, Permissions::from_mode(mode))?;
+    File::open(path)?.set_modified(UNIX_EPOCH + Duration::from_secs(epoch))?;
+    Ok(())
+}
+
+pub type Inventory = BTreeMap<String, (u32, Blob)>;
+
+pub fn snapshot(p: &Policy, work: &Path) -> Result<Inventory> {
+    ensure!(!work.starts_with(&p.source), "scratch inside source");
+    let root = work.join("src");
+    for name in ["src", "target", "pilot", "tmp", "tmp/home", "tmp/cargo", "tmp/trace"] {
+        fs::create_dir(work.join(name))?;
+    }
+    let mut inventory = Inventory::new();
+    let mut pending = vec![p.source.clone()];
+    let mut dirs = vec![root.clone()];
+    let mut size = 0u64;
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(dir)? {
+            let path = entry?.path();
+            let name = path.strip_prefix(&p.source)?.to_str().context("non-UTF8 input")?;
+            safe(name)?;
+            ensure!(!name.split('/').any(|part| matches!(part, ".git" | ".cargo" | "target")), "export clean source without git, target or .cargo");
+            let dest = root.join(name);
+            let meta = path.symlink_metadata()?;
+            let value = if meta.is_dir() {
+                fs::create_dir(&dest)?;
+                dirs.push(dest);
+                pending.push(path.clone());
+                (0o40755, Blob::bytes(b"directory"))
+            } else {
+                ensure!(meta.is_file() && meta.len() <= 4 << 30, "source symlink, special or oversized file");
+                size += meta.len();
+                ensure!(size <= 64 << 30, "source too large");
+                fs::copy(&path, &dest)?;
+                let mode = if meta.mode() & 0o111 != 0 { 0o755 } else { 0o644 };
+                stamp(&dest, mode, p.epoch)?;
+                (mode, Blob::read(File::open(&dest)?)?)
+            };
+            inventory.insert(name.to_owned(), value);
+            ensure!(inventory.len() <= 200_000, "source file limit");
+        }
+    }
+    for name in &p.generated_dirs {
+        // Never overlay an existing source directory or create missing parents.
+        fs::create_dir(root.join(name))?;
+        dirs.push(root.join(name));
+    }
+    for path in dirs.iter().rev() { stamp(path, 0o755, p.epoch)?; }
+    ensure!(root.join("Cargo.toml").is_file() && root.join("Cargo.lock").is_file(), "not a locked workspace");
+    Ok(inventory)
+}
+
+pub fn install(work: &Path, name: &str, content: &str) -> Result<()> {
+    let path = work.join("pilot").join(name);
+    fs::write(&path, content)?;
+    fs::set_permissions(path, Permissions::from_mode(0o755))?;
+    Ok(())
+}
+
+pub fn sandbox(p: &Policy, work: &Path, cwd: &str, build: bool, extra: &BTreeMap<String,String>) -> Result<Command> {
+    ensure!(cwd == "/src" || cwd.starts_with("/src/"), "bad working directory");
+    safe(&cwd[1..])?;
+    let mut cmd = Command::new("/usr/bin/bwrap");
+    cmd.kill_on_drop(true).env_clear().current_dir("/").stdin(Stdio::null())
+        .args(["--unshare-all", "--unshare-user", "--disable-userns", "--die-with-parent", "--new-session",
+               "--cap-drop", "ALL", "--hostname", "kiri", "--uid", "1000", "--gid", "1000",
+               "--ro-bind", SDK, "/", "--dev", "/dev", "--proc", "/proc"]);
+    let empty = work.join("pilot/empty");
+    if !empty.exists() { File::create_new(&empty)?; }
+    for entry in fs::read_dir("/proc")? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name.to_str().context("proc name")?;
+        if matches!(name, "self" | "thread-self" | "net" | "mounts") || name.parse::<u64>().is_ok() { continue; }
+        if entry.path().is_dir() {
+            cmd.args(["--perms", "000", "--tmpfs"]).arg(entry.path());
+        } else {
+            cmd.arg("--ro-bind").arg(&empty).arg(entry.path());
+        }
+    }
+    for (name, writable) in [("src", false), ("target", build), ("pilot", false), ("tmp", true)] {
+        cmd.arg(if writable { "--bind" } else { "--ro-bind" }).arg(work.join(name)).arg(format!("/{name}"));
+    }
+    if build {
+        for name in &p.generated_dirs {
+            let dir = work.join("src").join(name);
+            if dir.is_dir() { cmd.arg("--bind").arg(dir).arg(format!("/src/{name}")); }
+        }
+    }
+    cmd.arg("--clearenv");
+    let mut env: BTreeMap<String,String> = [("PATH", "/pilot:/opt/rust/bin:/usr/bin:/bin"), ("HOME", "/tmp/home"),
+        ("CARGO_HOME", "/tmp/cargo"), ("TMPDIR", "/tmp"), ("CARGO_TARGET_DIR", "/target"),
+        ("CARGO_NET_OFFLINE", "true"), ("CARGO_INCREMENTAL", "0"), ("CARGO_TERM_COLOR", "never"),
+        ("LC_ALL", "C"), ("TZ", "UTC"), ("RUSTC", "/opt/rust/bin/rustc"), ("RUSTDOC", "/opt/rust/bin/rustdoc"),
+        ("LIBZ_SYS_STATIC", "1"), ("PYTHONNOUSERSITE", "1")].into_iter().map(|(k,v)| (k.into(),v.into())).collect();
+    env.insert("SOURCE_DATE_EPOCH".into(), p.epoch.to_string());
+    if let Some(key) = &p.commit_env { env.insert(key.clone(), p.commit.clone()); }
+    env.insert("CARGO_BUILD_JOBS".into(), p.jobs.to_string());
+    env.extend(extra.clone());
+    for (k,v) in env { cmd.arg("--setenv").arg(k).arg(v); }
+    cmd.args(["--chdir",cwd,"--"]);
+    Ok(cmd)
+}

@@ -1,0 +1,282 @@
+//! Cargo owns resolution, flags, host tools, scripts, profiles and compile scheduling.
+//! Record its actual test runner invocations; never cache the results of running tests.
+use crate::policy::{self, sandbox, Policy};
+use anyhow::{bail, ensure, Context, Result};
+use cargo_kiri::{safe, Blob};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{collections::{BTreeMap, BTreeSet}, fs::{self, File}, path::{Path, PathBuf}, process::Stdio};
+use tokio::io::{AsyncBufReadExt, BufReader};
+
+#[derive(Serialize)]
+pub struct Request {
+    pub op: String,
+    pub cwd: String,
+    pub flags: Vec<String>,
+    pub units: bool,
+    pub filter: Vec<String>,
+    #[serde(skip)] pub output: Option<PathBuf>,
+    #[serde(skip)] pub control: bool,
+}
+
+impl Request {
+    pub fn parse(args: Vec<String>) -> Result<Self> {
+        let mut it = args.into_iter().peekable();
+        if it.peek().is_some_and(|s| s == "kiri") { it.next(); }
+        let op = it.next().context("cargo kiri build|check|test")?;
+        ensure!(matches!(op.as_str(), "build"|"check"|"test"), "unsupported operation");
+        let mut out = Request { op, cwd: "/src".into(), flags: vec![], filter: vec![], output: None, units: false, control: false };
+        while let Some(arg) = it.next() {
+            match arg.as_str() {
+                "--kiri-out" => out.output = Some(it.next().context("missing output directory")?.into()),
+                "--kiri-control" => out.control = true,
+                "--kiri-units" => out.units = true,
+                "--kiri-subdir" => {
+                    let subdir = it.next().context("missing subdir")?;
+                    safe(&subdir)?;
+                    out.cwd = format!("/src/{subdir}");
+                }
+                "--" if out.op == "test" => { out.filter = it.collect(); break; }
+                "--locked" | "--offline" | "--frozen" => (),
+                "--workspace"|"--all-features"|"--no-default-features"|"--release"|"--lib"|
+                "--bins"|"--tests"|"--examples" => out.flags.push(arg),
+                "--all-targets" if out.op != "test" => out.flags.push(arg),
+                "--features"|"-F"|"--profile"|"-p"|"--package"|"--exclude"|"--bin"|"--test"|"--example"|"--target" => {
+                    let value = it.next().context("missing option argument")?;
+                    ensure!(!value.starts_with('-') && !value.is_empty(), "invalid argument");
+                    if arg == "--target" { ensure!(value == "aarch64-unknown-linux-gnu", "cross-target not qualified"); }
+                    out.flags.extend([arg, value]);
+                }
+                _ => bail!("unsupported Cargo option; use uncached Cargo"),
+            }
+        }
+        if out.op == "test" {
+            ensure!(out.flags.iter().any(|a| matches!(a.as_str(), "--lib" | "--tests" | "--test" | "--bins" | "--bin")),
+                    "select --tests or an explicit test target; doctests are unsupported");
+        }
+        if out.op == "build" { ensure!(out.output.is_some(), "build needs --kiri-out NEW_DIRECTORY"); }
+        if out.units {
+            ensure!(out.cwd == "/src" && out.op == "test" && out.flags.iter().any(|a| a == "--lib") &&
+                    out.flags.iter().all(|a| !a.starts_with('-') || matches!(a.as_str(), "-p"|"--package"|"--lib"|"--workspace"|"--release")),
+                    "unit mode supports native pure library tests only");
+        }
+        Ok(out)
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Launch {
+    pub cwd: String,
+    pub args: Vec<String>,
+    pub env: BTreeMap<String,String>,
+}
+
+impl Launch {
+    pub fn validate(&self) -> Result<()> {
+        let exe = self.args.first().context("missing executable")?;
+        safe(exe.strip_prefix("/target/").context("bad target")?)?;
+        ensure!(self.cwd == "/src" || self.cwd.starts_with("/src/"), "bad test working directory");
+        safe(&self.cwd[1..])?;
+        ensure!(self.env.keys().all(|k| allowed(k)), "unexpected test environment");
+        Ok(())
+    }
+    pub async fn run(&self, policy: &Policy, work: &Path) -> Result<bool> {
+        self.validate()?;
+        let mut command = sandbox(policy, work, &self.cwd, false, &self.env)?;
+        Ok(command.args(&self.args).status().await?.success())
+    }
+}
+
+pub fn allowed(key: &str) -> bool {
+    key.starts_with("CARGO_") || matches!(key, "LD_LIBRARY_PATH" | "OUT_DIR" | "RUST_BACKTRACE" | "RUSTC" | "RUSTDOC")
+}
+
+const WATCH: &str = r#"#!/bin/sh
+set -eu
+kind=probe
+for arg in "$@"; do
+ case "$arg" in --emit|--emit=*) kind=compile;; esac
+done
+printf '%s\n' "$kind" >> /tmp/trace/rustc
+if [ "$kind" = compile ] && [ "${KIRI_CAPTURE:-}" = 1 ]; then
+ entry=$(/usr/bin/mktemp -d /tmp/trace/unit.XXXXXXXX)
+ printf '%s\0' "$PWD" "$@" > "$entry/argv"
+ /usr/bin/env -0 > "$entry/env"
+ printf '%s\n' "${entry##*/}" >> /tmp/trace/units
+fi
+exec "$@"
+"#;
+const RUNNER: &str = r#"#!/bin/sh
+set -eu
+entry=$(/usr/bin/mktemp -d /tmp/trace/test.XXXXXXXX)
+printf '%s\0' "$PWD" "$@" > "$entry/argv"
+/usr/bin/env -0 > "$entry/env"
+printf '%s\n' "${entry##*/}" >> /tmp/trace/order
+"#;
+const DATE: &str = r#"#!/bin/sh
+set -eu
+if [ "$#" = 2 ] && [ "$1" = -u ] && [ "$2" = '+%Y-%m-%dT%H:%M:%SZ' ]; then
+ exec /usr/bin/date -u -d "@$SOURCE_DATE_EPOCH" '+%Y-%m-%dT%H:%M:%SZ'
+fi
+exec /usr/bin/date "$@"
+"#;
+
+pub fn scripts(work: &Path) -> Result<()> {
+    for (name, code) in [("watch",WATCH),("record",RUNNER),("date",DATE)] {
+        policy::install(work,name,code)?;
+    }
+    Ok(())
+}
+
+// Read only regular files in dedicated scratch. A workspace-controlled link must
+// not be able to redirect a publisher to anything on the host.
+pub fn confined(root: &Path, name: &str) -> Result<PathBuf> {
+    safe(name)?;
+    let path = root.join(name);
+    ensure!(path.canonicalize()? == path && path.is_file(), "redirected artifact");
+    Ok(path)
+}
+pub fn trace(work: &Path, name: &str) -> Result<String> {
+    let path = confined(work, &format!("tmp/trace/{name}"))?;
+    ensure!(path.metadata()?.len() <= 16 << 20, "trace bound");
+    Ok(fs::read_to_string(path)?)
+}
+fn launches(work: &Path, tests: &BTreeSet<String>) -> Result<Vec<Launch>> {
+    let mut launch = vec![];
+    let mut seen = BTreeSet::new();
+    for entry in trace(work, "order")?.lines() {
+        safe(entry)?;
+        let args = trace(work, &format!("{entry}/argv"))?;
+        let mut argv = args.split_terminator('\0').map(ToOwned::to_owned);
+        let cwd = argv.next().context("test cwd")?;
+        let mut env = BTreeMap::new();
+        let vars = trace(work, &format!("{entry}/env"))?;
+        for pair in vars.split_terminator('\0') {
+            let (k,v) = pair.split_once('=').context("test env")?;
+            if allowed(k) { env.insert(k.to_owned(), v.to_owned()); }
+        }
+        let item = Launch { cwd, args: argv.collect(), env };
+        item.validate()?;
+        ensure!(tests.contains(&item.args[0]), "unknown harness");
+        seen.insert(item.args[0].clone());
+        launch.push(item);
+    }
+    ensure!(!seen.is_empty() && &seen == tests, "incomplete Cargo test inventory");
+    Ok(launch)
+}
+
+#[derive(Default)]
+pub struct Built {
+    pub files: BTreeSet<String>,
+    pub launch: Vec<Launch>,
+    pub diagnostics: Vec<String>,
+    pub compiles: usize,
+    pub control_failed: bool,
+    pub unit_reads: usize,
+    pub unit_bytes: u64,
+    pub probes: usize,
+    pub cargo_units: usize,
+    pub omitted_bytes: u64,
+}
+
+pub async fn compile(p: &Policy, work: &Path, request: &Request) -> Result<Built> {
+    let mut env = BTreeMap::from([("RUSTC_WRAPPER".to_string(), "/pilot/watch".to_string())]);
+    if request.units { env.insert("KIRI_CAPTURE".into(), "1".into()); }
+    if request.op == "test" && !request.control {
+        env.insert("CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER".into(), "/pilot/record".into());
+    }
+    let mut command = sandbox(p, work, &request.cwd, true, &env)?;
+    command.args(["/opt/rust/bin/cargo", &request.op]).args(&request.flags).args([
+        "--locked", "--offline", "--message-format=json",
+        "--config", "source.crates-io.replace-with=\"pilot-vendor\"",
+        "--config", "source.pilot-vendor.directory=\"/opt/vendor\""]);
+    if !request.filter.is_empty() { command.arg("--").args(&request.filter); }
+    let mut child = command.stdout(Stdio::piped()).spawn()?;
+    let mut pipe = BufReader::new(child.stdout.take().context("Cargo stdout")?).lines();
+    let mut built = Built::default();
+    let mut tests = BTreeSet::new();
+    let mut finished = false;
+    let mut diagnostic_bytes = 0;
+    while let Some(line) = pipe.next_line().await? {
+        ensure!(line.len() < 16 << 20, "Cargo message too large");
+        let msg = match serde_json::from_str::<Value>(&line) {
+            Ok(v) => v,
+            Err(_) if request.control && request.op == "test" => { println!("{line}"); continue; }
+            Err(e) => return Err(e.into()),
+        };
+        match msg["reason"].as_str() {
+            Some("compiler-message") => if let Some(text) = msg["message"]["rendered"].as_str() {
+                diagnostic_bytes += text.len();
+                ensure!(diagnostic_bytes <= 16 << 20, "diagnostic budget");
+                eprint!("{text}");
+                built.diagnostics.push(text.to_string());
+            },
+            Some("compiler-artifact") => {
+                built.cargo_units += 1;
+                if !msg["manifest_path"].as_str().is_some_and(|m| m.starts_with("/src/")) ||
+                    msg["target"]["kind"][0] == "custom-build" { continue; }
+                if let Some(exe) = msg["executable"].as_str() {
+                    ensure!(exe.starts_with("/target/"), "unexpected executable path");
+                    if msg["profile"]["test"] == true { tests.insert(exe.to_owned()); }
+                    if request.op == "test" { built.files.insert(exe[1..].into()); }
+                }
+                if request.op == "build" {
+                    for raw in msg["filenames"].as_array().context("Cargo filenames")? {
+                        let path = raw.as_str().context("Cargo output")?;
+                        ensure!(path.starts_with("/target/"), "unexpected build output");
+                        built.files.insert(path[1..].into());
+                    }
+                }
+            }
+            Some("build-finished") => finished = msg["success"] == true,
+            _ => (),
+        }
+    }
+    let exit = child.wait().await?;
+    built.control_failed = request.control && request.op == "test" && exit.code() == Some(101) && finished;
+    ensure!((exit.success() || built.control_failed) && finished, "Cargo failed; no publication");
+    if request.op == "test" && !request.control { built.launch = launches(work, &tests)?; }
+    for event in trace(work, "rustc")?.lines() {
+        match event { "compile" => built.compiles += 1, "probe" => built.probes += 1, _ => bail!("invalid rustc trace") }
+    }
+    ensure!(built.cargo_units > 0 && built.compiles > 0, "no compiler evidence");
+    if request.op == "build" { ensure!(!built.files.is_empty(), "no workspace artifact"); }
+    let mut dirs = vec!["target".to_string()];
+    for sub in &p.generated_dirs {
+        let name = format!("src/{sub}");
+        if work.join(&name).is_dir() { dirs.push(name); }
+    }
+    while let Some(dir) = dirs.pop() {
+        ensure!(work.join(&dir).canonicalize()? == work.join(&dir), "redirected directory");
+        for e in fs::read_dir(work.join(&dir))? {
+            let e = e?;
+            let name = format!("{dir}/{}", e.file_name().to_str().context("output name")?);
+            let kind = e.file_type()?;
+            if kind.is_dir() { dirs.push(name); continue; }
+            if !kind.is_file() { ensure!(dir.starts_with("target/"), "unsupported generated link"); continue; }
+            if name.starts_with("src/") && request.op != "check" { built.files.insert(name); }
+            else if !built.files.contains(&name) { built.omitted_bytes += e.metadata()?.len(); }
+        }
+    }
+    Ok(built)
+}
+
+pub fn hash_outputs(work: &Path, names: &BTreeSet<String>) -> Result<BTreeMap<String, Blob>> {
+    names.iter().map(|name| Ok((name.clone(), Blob::read(File::open(confined(work, name)?)?)?))).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn parse(line: &str) -> Result<Request> { Request::parse(line.split_whitespace().map(str::to_string).collect()) }
+    #[test]
+    fn reject_unknown_execution_and_doctest_policy() {
+        for cmd in ["test", "test --doc", "check --config x", "check --manifest-path /tmp/X",
+                    "check --target wasm32-unknown-unknown", "check --kiri-subdir ../src", "build"] {
+            assert!(parse(cmd).is_err(), "{cmd}");
+        }
+        assert!(parse("kiri test --workspace --tests -- --exact foo").is_ok());
+        assert!(parse("build --all-targets --kiri-out /var/tmp/out").is_ok());
+    }
+}

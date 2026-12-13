@@ -1,0 +1,25 @@
+[workspace]
+resolver = "2"
+
+[package]
+name = "cargo-kiri"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.94"
+publish = false
+
+[features]
+offline-proof = []
+
+[dependencies]
+anyhow = "=1.0.104"
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.154"
+sha2 = "=0.10.9"
+tempfile = "=3.27.0"
+libc = "=0.2.191"
+prost = "=0.13.5"
+tonic = { version = "=0.12.3", default-features = false, features = ["transport", "tls", "prost", "codegen"] }
+tokio = { version = "=1.54.1", features = ["rt-multi-thread", "macros", "fs", "io-util", "signal", "time", "process"] }
+tokio-stream = "=0.1.17"
+futures-util = "=0.3.31"
