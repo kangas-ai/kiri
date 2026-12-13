@@ -154,6 +154,17 @@ For a small workspace build, ordinary restoration read seven objects and copied 
 
 The retained test executable still needed a private copy. Kiri verified and staged 6,384,360 bytes, launched the test again and reproduced the expected failure without fetching executable bytes from the cache.
 
+## 2026-12-13 — SDK discovery on two real workspaces
+
+An unpublished Rust prototype passed both offline SDK tests on Linux ARM64 with Rust 1.94.0, including reproducibility and tamper checks on synthetic supplies. We then ran `sdk checkout` against two real workspaces without executing their build scripts.
+
+| Workspace | Local packages | Locked registry checksums | Local build scripts |
+| --- | ---: | ---: | ---: |
+| Root | 11 | 264 | 4 |
+| Desktop application | 2 | 466 | 1 |
+
+Discovery flagged four possible native requirements for the desktop application: GTK 3, JavaScriptCoreGTK 4.1, libsoup 3 and WebKitGTK 4.1. These are leads for verification, not a resolved list of dependencies. The doctor reported `sandbox_qualified: false`. Neither workspace was built or tested with a newly assembled SDK in this experiment.
+
 ## Reading future entries
 
 Each entry should identify the tested revision or development status, workload, cache state, timing boundary, sample count and correctness checks. Keep failed attempts alongside follow-ups. A remote result needs independent retrieval evidence; a speed comparison needs matched workloads and repeated runs.
