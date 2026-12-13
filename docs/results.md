@@ -140,6 +140,12 @@ With `itoa` 1.0.19 vendored, fresh Cargo compiled four units. Initial Kiri captu
 
 A bad lockfile and missing inputs prevented publication. Separate dynamic build-script and procedural-macro examples delegated edits to Cargo with no intermediate unit reads. This is one local fixture, not a speed comparison or general registry support.
 
+## 2026-12-13 — Native Cargo wrapper: pass-through only
+
+An opt-in `RUSTC_WRAPPER` prototype built successfully in release mode. All three offline tests passed on Linux ARM64 with Rust 1.94.0. They checked raw OS arguments, compiler probes and errors, and ordinary `cargo test` behavior across cold builds, warm targets and edits. The same warm test executable produced a fresh failure when its runtime input changed.
+
+Cargo still controlled recompilation. The wrapper did not read or publish cached artifacts, and these tests do not establish a speedup.
+
 ## Reading future entries
 
 Each entry should identify the tested revision or development status, workload, cache state, timing boundary, sample count and correctness checks. Keep failed attempts alongside follow-ups. A remote result needs independent retrieval evidence; a speed comparison needs matched workloads and repeated runs.
