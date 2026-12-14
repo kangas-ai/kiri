@@ -2,13 +2,13 @@
 
 Kiri is an experimental Rust build accelerator for Cargo, inspired by [Siso](https://chromium.googlesource.com/build/+/refs/heads/main/siso/README.md). Kiri grew out of experience running remote builds for Chromium. You can use it locally or connect it to a shared build cache.
 
-A second `cargo test` on your laptop is usually quick: Cargo still has the files it built the first time. Push the same commit to a fresh CI runner and those files are gone. Kiri gives the runner a way to fetch the test program it needs without copying a whole `target/` directory. You keep your `Cargo.toml` and `Cargo.lock`.
+Kiri connects Cargo builds to remote build execution (RBE) infrastructure without asking you to maintain a second set of build rules. Cargo resolves the dependencies from your `Cargo.toml` and `Cargo.lock`. Kiri can use an RBE backend such as Buildbarn or NativeLink to look up a build and fetch its outputs on another machine. You can start with just the shared cache and compile locally; running compiler jobs on remote workers is still experimental.
 
 ## How it works
 
 **On your machine**, Kiri gives Cargo a private directory for its build files. Use the same directory next time and Cargo can pick up where it left off. This is a useful way to keep build files outside a checkout. If your usual `target/` is already warm, there’s little reason to move it for speed alone.
 
-**Across machines**, a trusted runner can share what it built. Kiri looks up the requested build in an *action cache* (AC). A matching entry tells it which files it needs; the *content-addressable store* (CAS) holds those files by digest. A fresh runner can fetch and verify the test executable, then run it locally. These are the storage services in a remote build execution (RBE) setup. If you already run Buildbarn or NativeLink, Kiri can use that backend. You don’t need Bazel files or a pool of workers just to share builds.
+**Across machines**, a trusted runner can share what it built. Kiri looks up the requested build in an *action cache* (AC). A matching entry tells it which files it needs; the *content-addressable store* (CAS) holds those files by digest. A fresh runner can fetch and verify the test executable, then run it locally. For example, if you need to run a cached test executable, Kiri can fetch it without first downloading every intermediate library from the build.
 
 **For work that still needs compiling**, remote execution (RE) is a separate option we’re developing. The idea is to send a compiler invocation and its inputs to a worker and get the output back through the same cache. Kiri’s [experimental driver](docs/remote-execution.md) does this for selected Rust compiler actions today. Connecting a cache doesn’t turn an ordinary Cargo build into a distributed one.
 
