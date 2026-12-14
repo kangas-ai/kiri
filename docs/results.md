@@ -29,7 +29,11 @@ On Serde `0233d417` and Kiri `4e59f958`, Linux ARM64, Rust 1.100.1, the three ar
 
 All three arms failed the same two existing cases on the first edit and the same new case on the second. Default Cargo fail-fast stopped those runs early. After the fix, all three reported 405 passed and one ignored. Kiri rebuilt the same units as retained Cargo: evidence of correct local Cargo freshness, not shared-cache acceleration.
 
-**Native-code coverage limit:** On unmodified BLAKE3 `3d2992d47ca4`, the same Kiri pin refused the root Cargo configuration (a WASI target runner). No Kiri timing is reported. Plain Cargo on ARM64 demonstrably linked the NEON C implementation; changing its rotation function produced the same five failures in clean and retained builds. Removing the config to obtain a Kiri timing would measure a different checkout.
+### BLAKE3: a native C edit on ARM64
+
+Kiri `bcd3f015` ran unmodified BLAKE3 `3d2992d47ca4` in Cargo-owned local mode with its WASI runner configuration intact (Rust 1.100.1, GCC 13.3.0, 16 jobs, 2026-12-14). Both Kiri and clean Cargo built the NEON C archive, confirmed by its `blake3_hash_many_neon` symbol. All 41 parent tests passed. Changing the rotation constants in `c/blake3_neon.c` produced the same five named failures in both arms. Reverting that file restored all 41 passes under Kiri.
+
+The retained Kiri edit took 1.3 s with one rustc invocation; clean Cargo took 6.3 s with 63. These starting states differ: this is evidence of Cargo correctly tracking a native input, not a Kiri speedup over warm Cargo or a shared-cache hit. One run per case. The default local mode still refuses this configuration; the qualified command is `cargo kiri local --cargo-owned "$cache" test -p blake3 --lib --verbose`.
 
 ### NativeLink: a fresh target with only the parent cached
 
