@@ -4,12 +4,12 @@ You'll run one test twice. Between runs you'll change **no Rust code**. The seco
 
 ## Before you start
 
-Use a normal, non-root Linux account with Rust 1.94.0, Cargo and a native linker. Use an unconfigured environment: `local` refuses Cargo configuration files, compiler overrides and machines configured as Kiri runners. It runs trusted code on your host, not in a sandbox.
+Use a normal, non-root Linux account with the [pinned Rust toolchain](../rust-toolchain.toml), Cargo and a native linker. Use an unconfigured environment: `local` refuses Cargo configuration files, compiler overrides and machines configured as Kiri runners. It runs trusted code on your host, not in a sandbox.
 
 From the Kiri repository root, build the default client once. The five minutes are for the exercise, not the toolchain install, dependency fetch or first build. With rustup, in the same shell:
 
 ```sh
-export RUSTUP_TOOLCHAIN=1.94.0
+export RUSTUP_TOOLCHAIN=$(rustup show active-toolchain | cut -d" " -f1)
 repo=$(pwd -P)
 cargo build --locked --bin cargo-kiri --target-dir "$repo/target"
 kiri="$repo/target/debug/cargo-kiri"
@@ -64,8 +64,8 @@ If you see `local uncached` instead of `local retained`, you're not exercising t
 On an isolated Linux system, from the repository root with the locked dependencies available, select the verified native Rust toolchain (not a directory of rustup proxies):
 
 ```sh
-export RUST_BIN="$(rustc +1.94.0 --print sysroot)/bin"
-cargo +1.94.0 test --locked --offline --test cargo_invalidation retention_matches_cold_cargo_products -- --ignored --exact --nocapture
+export RUST_BIN="$(rustc --print sysroot)/bin"
+cargo test --locked --offline --test cargo_invalidation retention_matches_cold_cargo_products -- --ignored --exact --nocapture
 ```
 
 Look for **one test run**, then the two `edit-left` launches. The old program prints `3:4:present:` and exits 0; the new one prints `6:4:present:` and exits 1. The enclosing test expects both. The [fixture](../tests/cargo_invalidation.rs) predicts that the script's generated text and the `right` library can be kept, then **rebuilds everything** in an empty Cargo target and compares the bytes. Identical products are reuse candidates, not hits. `present:` means the script found an empty file, which is different from finding no file.

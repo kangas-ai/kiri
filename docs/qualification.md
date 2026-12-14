@@ -4,13 +4,13 @@ You can build Kiri and run its regular tests with Cargo. You don't need a cloud 
 
 ## Regular CI checks (no SDK or credentials)
 
-Use a clean checkout of the revision under test on a non-root Linux ARM64 GNU runner with a native C compiler/linker. Provide the complete Rust **1.94.0** toolchain for `aarch64-unknown-linux-gnu`, including rustfmt and Clippy. Use a clean Cargo environment: no compiler wrappers, target runners or lint overrides. The locked crates must already be available in the runner's Cargo home or through a configured offline directory source.
+Use a clean checkout of the revision under test on a non-root Linux ARM64 GNU runner with a native C compiler/linker. Provide the [pinned Rust toolchain](../rust-toolchain.toml) for `aarch64-unknown-linux-gnu`, including rustfmt and Clippy. Use a clean Cargo environment: no compiler wrappers, target runners or lint overrides. The locked crates must already be available in the runner's Cargo home or through a configured offline directory source.
 
 From the checkout root:
 
 ```sh
 # Use the actual toolchain directory, not rustup's proxy directory.
-export RUST_BIN=/opt/rust/bin  # adjust to the installed 1.94.0 toolchain
+export RUST_BIN=/opt/rust/bin  # adjust to the pinned toolchain; Python 3.11+ reads the pin
 export PATH="$RUST_BIN:/usr/bin:/bin"
 CARGO_TARGET_DIR=$(mktemp -d)
 export CARGO_TARGET_DIR
