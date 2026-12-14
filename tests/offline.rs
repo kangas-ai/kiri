@@ -618,3 +618,141 @@ fn locked_vendor_and_dynamic_boundaries() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires isolated Linux ARM64 runner with the verified pilot SDK mounted"]
+fn ordinary_workspace_build_reuses_parent_leaves() -> Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    let tmp = tempfile::tempdir_in("/var/tmp")?;
+    let root = tmp.path();
+    let src = root.join("source");
+    fixture::fixture(&src, "base")?;
+    // Force a single first producer without changing Cargo's job count. The
+    // right library is required by left; it does not have a libtest target.
+    let right = src.join("right/Cargo.toml");
+    fs::write(
+        &right,
+        fs::read_to_string(&right)? + "\n[lib]\ntest=false\n",
+    )?;
+    let left = src.join("left/Cargo.toml");
+    fs::write(
+        &left,
+        fs::read_to_string(&left)? + "right={path='../right'}\n",
+    )?;
+    let lock = src.join("Cargo.lock");
+    fs::write(
+        &lock,
+        fs::read_to_string(&lock)?.replace(
+            "name = \"left\"\nversion = \"0.1.0\"",
+            "name = \"left\"\nversion = \"0.1.0\"\ndependencies = [\"right\"]",
+        ),
+    )?;
+    let manifest = src.join("Cargo.toml");
+    fs::write(
+        &manifest,
+        fs::read_to_string(&manifest)? + "\n[profile.smol]\ninherits='dev'\ncodegen-units=1\n",
+    )?;
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(root.join("store"))?;
+    let build = |name: &str, control: bool| -> Result<(Value, Value)> {
+        let dest = root.join(name);
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_cargo-kiri"));
+        cmd.env_clear()
+            .env("KIRI_PROOF_SOURCE", &src)
+            .env("KIRI_PROOF_CACHE", root.join("store"))
+            .env("KIRI_PROOF_ROLE", "writer")
+            .env("KIRI_PROOF_SDK", std::env::var("KIRI_PROOF_SDK")?)
+            .args([
+                "build",
+                "--workspace",
+                "--tests",
+                "--profile",
+                "smol",
+                "--kiri-out",
+            ])
+            .arg(&dest);
+        if control {
+            cmd.arg("--kiri-control");
+        }
+        let output = cmd.output()?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        ensure!(output.status.success(), "{stderr}");
+        let stats = serde_json::from_str(
+            stderr
+                .lines()
+                .rev()
+                .find_map(|s| s.strip_prefix("KIRI "))
+                .context("metrics")?,
+        )?;
+        let doc = serde_json::from_slice(&fs::read(dest.join("inventory.json"))?)?;
+        Ok((stats, doc))
+    };
+    build("parent", false)?;
+    let app = src.join("app/src/lib.rs");
+    fs::write(
+        &app,
+        "// edited app\n".to_owned() + &fs::read_to_string(&app)?,
+    )?;
+    #[path = "common/libtest.rs"]
+    mod libtest;
+    for (name, hits, verdict) in [("comment", 1, "ok"), ("leaf", 0, "FAILED")] {
+        if name == "leaf" {
+            fs::write(src.join("right/src/lib.rs"), fixture::left_source(6))?;
+        }
+        let control_name = format!("oracle-{name}");
+        let (fresh, oracle) = build(&control_name, true)?;
+        let (edited, doc) = build(name, false)?;
+        for field in ["build_targets", "diagnostics", "executable", "inventory"] {
+            assert_eq!(doc["meta"][field], oracle["meta"][field]);
+        }
+        let payloads = |d: &Value| {
+            let mut rows = d["manifest"]["outputs"].as_object().unwrap().clone();
+            // Inventory includes statistics for deliberately unexported Cargo files.
+            rows.remove("kiri.inventory");
+            rows
+        };
+        assert_eq!(payloads(&doc), payloads(&oracle));
+        assert_eq!(edited["outcome"], "published");
+        assert_eq!(edited["leaf_hits"], hits);
+        assert_eq!(
+            edited["compiles"].as_u64().unwrap() + hits,
+            fresh["compiles"].as_u64().unwrap()
+        );
+        println!("{name}: fresh={fresh} parent-seeded={edited}");
+        for (export, d) in [(name, &doc), (control_name.as_str(), &oracle)] {
+            let mut executed = 0;
+            let mut programs = 0;
+            for row in d["meta"]["build_targets"].as_array().context("targets")? {
+                if row["profile"]["test"] != true {
+                    continue;
+                }
+                let exe = row["exe"]
+                    .as_str()
+                    .context("test executable")?
+                    .strip_prefix("/target/")
+                    .context("workspace executable")?;
+                let output = Command::new(root.join(export).join("target").join(exe))
+                    .env_clear()
+                    .current_dir(&src)
+                    .args(["--test-threads", "1"])
+                    .output()?;
+                let stdout = std::str::from_utf8(&output.stdout)?;
+                let rows = libtest::verdicts(stdout)?;
+                if row["name"] == "app" {
+                    assert_eq!(rows, [("sum", verdict)]);
+                    assert_eq!(
+                        output.status.code(),
+                        Some(if verdict == "ok" { 0 } else { 101 })
+                    );
+                    executed += rows.len();
+                } else {
+                    assert!(rows.is_empty() && output.status.success());
+                }
+                programs += 1;
+            }
+            assert_eq!((programs, executed), (2, 1));
+        }
+    }
+    Ok(())
+}
