@@ -106,6 +106,109 @@ fn run(root: &Path, case: &str, role: &str, expected: &str, listing: bool) -> Re
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "requires isolated Linux ARM64 runner with the verified pilot SDK mounted"]
+fn no_fail_fast_is_a_fresh_harness_policy() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir_in("/var/tmp")?;
+    let src = tmp.path().join("source");
+    let store = tmp.path().join("store");
+    fs::create_dir(&store)?;
+    for dir in [tmp.path(), &store] {
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    }
+    fixture::fixture(&src, "fail")?;
+    fs::create_dir(src.join("app/tests"))?;
+    fs::write(src.join("app/tests/second.rs"), "#[test] fn second() {}")?;
+
+    let run = |role: &str, extra: Option<&str>| -> Result<_> {
+        Ok(Command::new(env!("CARGO_BIN_EXE_cargo-kiri"))
+            .current_dir("/")
+            .env_clear()
+            .env("KIRI_PROOF_SOURCE", &src)
+            .env("KIRI_PROOF_ROLE", role)
+            .env("KIRI_PROOF_CACHE", &store)
+            .env("KIRI_PROOF_SDK", std::env::var("KIRI_PROOF_SDK")?)
+            .args(["test", "-p", "app", "--tests"])
+            .args(extra)
+            .output()?)
+    };
+    let no_fast = Some("--no-fail-fast");
+    let refused = |role: &str| -> Result<()> {
+        let output = run(role, no_fast)?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stats: Value = serde_json::from_str(
+            stderr
+                .lines()
+                .rev()
+                .find_map(|s| s.strip_prefix("KIRI "))
+                .context("missing metrics")?,
+        )?;
+        ensure!(
+            !output.status.success() && stats["outcome"] == "failed",
+            "{stderr}"
+        );
+        ensure!(!String::from_utf8_lossy(&output.stdout).contains("test second ..."));
+        Ok(())
+    };
+    refused("reader")?; // A miss still refuses admission.
+    let mut manifest = None;
+    for (role, extra, launches) in [
+        ("writer", None, 1),
+        ("reader", no_fast, 2),
+        ("reader", None, 1),
+    ] {
+        let output = run(role, extra)?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stats: Value = serde_json::from_str(
+            stderr
+                .lines()
+                .rev()
+                .find_map(|s| s.strip_prefix("KIRI "))
+                .context("missing metrics")?,
+        )?;
+        ensure!(
+            output.status.code() == Some(101) && stats["passed"] == false,
+            "{stderr}"
+        );
+        ensure!(
+            stats["launched"] == launches && stats["harnesses"] == 2,
+            "{stats}"
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        ensure!(stdout.contains("test sum ... FAILED"), "{stdout}");
+        ensure!(
+            stdout.contains("test second ... ok") == extra.is_some(),
+            "{stdout}"
+        );
+        manifest = Some(
+            store.join(
+                stats["manifest"]["hash"]
+                    .as_str()
+                    .context("missing manifest")?,
+            ),
+        );
+        if role == "reader" {
+            ensure!(
+                stats["outcome"] == "hit" && stats["compiles"] == 0,
+                "{stats}"
+            );
+        }
+    }
+    fs::remove_file(manifest.context("no published record")?)?;
+    refused("reader")?; // A bad AC reference is not a harness verdict.
+    fs::write(src.join("app/src/lib.rs"), "compile_error!(\"stop\");")?;
+    refused("writer")?;
+    fs::write(
+        src.join("app/src/lib.rs"),
+        "#[test] fn interrupted() { std::process::abort() }",
+    )?;
+    refused("writer")?; // A signalled harness must not admit the next harness.
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires isolated Linux ARM64 runner with the verified pilot SDK mounted"]
 fn no_run_exports_test_programs_on_publish_and_hit() -> Result<()> {
     use sha2::{Digest, Sha256};
     use std::{collections::BTreeSet, os::unix::fs::PermissionsExt, path::Component};

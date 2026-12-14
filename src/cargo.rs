@@ -20,6 +20,8 @@ pub struct Request {
     pub flags: Vec<String>,
     pub units: bool,
     pub no_run: bool,
+    #[serde(skip)]
+    pub no_fail_fast: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub nextest: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -55,6 +57,7 @@ impl Request {
             warm: None,
             units: false,
             no_run: false,
+            no_fail_fast: false,
             nextest: false,
             control: false,
         };
@@ -87,6 +90,9 @@ impl Request {
                     let subdir = it.next().context("missing subdir")?;
                     safe(&subdir)?;
                     out.cwd = format!("/src/{subdir}");
+                }
+                "--no-fail-fast" if out.op == "test" && !out.no_fail_fast => {
+                    out.no_fail_fast = true
                 }
                 "--no-run" if out.op == "test" && !out.no_run => out.no_run = true,
                 "--" if out.op == "test" && !out.no_run => {
@@ -176,6 +182,14 @@ pub struct Launch {
     pub env: BTreeMap<String, String>,
 }
 
+// bwrap uses exit 1 for setup failures. Only translate a verdict *inside*
+// the admitted sandbox. Leave shell exec failures and signal-like statuses fatal.
+const RUN_HARNESS: &str = r#""$@" && exit 0
+status=$?
+[ "$status" -lt 126 ] && exit 101
+exit "$status"
+"#;
+
 impl Launch {
     pub fn validate(&self) -> Result<()> {
         let exe = self.args.first().context("missing executable")?;
@@ -191,15 +205,24 @@ impl Launch {
         );
         Ok(())
     }
-    pub async fn run(&self, policy: &Policy, work: &Path, filter: &[String]) -> Result<bool> {
+    pub async fn run(&self, policy: &Policy, work: &Path, request: &Request) -> Result<bool> {
         self.validate()?;
         let mut command = sandbox(policy, work, &self.cwd, false, &self.env)?;
-        Ok(command
+        if request.no_fail_fast {
+            command.args(["/bin/sh", "-c", RUN_HARNESS, "kiri-harness"]);
+        }
+        let status = command
             .args(&self.args)
-            .args(filter)
+            .args(&request.filter)
             .status()
-            .await?
-            .success())
+            .await?;
+        if request.no_fail_fast {
+            ensure!(
+                matches!(status.code(), Some(0 | 101)),
+                "harness launch interrupted or refused: {status}"
+            );
+        }
+        Ok(status.success())
     }
 }
 
@@ -387,6 +410,9 @@ pub async fn compile(p: &Policy, work: &Path, request: &Request) -> Result<Built
             "--config",
             "source.pilot-vendor.directory=\"/opt/vendor\"",
         ]);
+    if request.control && request.no_fail_fast {
+        command.arg("--no-fail-fast");
+    }
     if request.no_run {
         command.arg("--no-run");
     }
@@ -614,6 +640,18 @@ mod tests {
         assert!(allowed("CARGO_BIN_EXE_example"));
         Ok(())
     }
+    #[test]
+    fn no_fail_fast_is_not_a_compile_flag_or_harness_argument() -> Result<()> {
+        let req = parse("test --no-fail-fast --tests -- --exact foo")?;
+        let base = parse("test --tests -- --exact foo")?;
+        assert!(req.no_fail_fast && !base.no_fail_fast);
+        assert_eq!(req.filter, base.filter);
+        assert_eq!(Blob::of(&req)?, Blob::of(&base)?);
+        assert!(!parse("test --tests -- --no-fail-fast")?.no_fail_fast);
+        assert!(parse("check --no-fail-fast").is_err());
+        Ok(())
+    }
+
     #[test]
     fn no_run_requires_a_fresh_export_and_a_separate_recipe() -> Result<()> {
         let build = parse("test --tests --no-run --kiri-out /one")?;
