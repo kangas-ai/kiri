@@ -7,11 +7,11 @@ The first milestone is simple: edit a checkout, run a test twice, and know why K
 | Workflow | Public client | Limit |
 | --- | --- | --- |
 | Build Kiri and run regular tests | Tested on Linux ARM64, Rust 1.94.0 | Other platforms haven't been qualified. |
-| Local disk cache | Experimental `offline-proof` fixture | Requires a manually prepared [SDK](docs/sdk.md) and sandbox. |
+| Local disk cache | [Local checkout](docs/checkout.md) or `offline-proof` | Only the sandbox fixture requires a manually prepared [SDK](docs/sdk.md) and sandbox. |
 | Workspace `build`, `check`, `test` | Selected requests on configured runners | Uses a configured snapshot, not live checkout edits. Full workspace test parity remains open. |
-| Per-unit reuse | Experimental `--kiri-units` | Restricted native `test --lib` with pure Rust path dependencies. |
+| Per-unit reuse | Experimental `--kiri-units` | Restricted native `test --lib` with selected library dependencies. |
 | Shared cache | Native REAPI storage client | Live interoperability and performance still need proof. |
-| Distributed compilation | Not available | Offline prototype tests don't demonstrate worker execution. |
+| Distributed compilation | Fixed [compiler experiment](docs/rustc-execution.md) only | Offline prototype tests don't demonstrate worker execution. |
 
 See the [results log](docs/results.md) for what was measured, including unpublished prototypes and failed comparisons.
 

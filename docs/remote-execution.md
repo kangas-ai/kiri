@@ -1,4 +1,4 @@
-# Remote execution: design, not current behavior
+# Remote execution: a separate compiler experiment
 
 [Architecture](architecture.md) · [Cache protocol](cache.md) · [REAPI specification](https://github.com/bazelbuild/remote-apis/blob/main/build/bazel/remote/execution/v2/remote_execution.proto)
 

@@ -10,9 +10,16 @@ Kiri looks for the requested output first. If the exact test executable is cache
 
 ## What you can run today
 
-The public client compiles locally. Try the [local disk cache experiment](docs/qualification.md#run-the-local-cache-experiment) or connect to [shared REAPI storage](docs/cache.md) without running execution workers.
+Start with [a local checkout](docs/checkout.md). Install the default client with `cargo install --locked --path . --bin cargo-kiri`. In a trusted project with its dependencies already available offline, try:
 
-Start with [Testing Kiri](docs/qualification.md) to build the client and run its regular tests. Running a project through Kiri requires a configured Linux ARM64 runner and a pinned SDK that isn’t bundled. The runner policy selects a source snapshot; these commands don’t pick up uncommitted edits from your checkout:
+```sh
+mkdir -m 700 "$HOME/kiri-private"
+cargo kiri local "$HOME/kiri-private" test --verbose
+```
+
+Run the test again. For a supported dependency-free package, Cargo rechecks the retained target. Other projects may get a fresh target. This is not a shared-cache hit.
+
+For shared storage, follow [Testing Kiri](docs/qualification.md). The following commands need a configured Linux ARM64 runner with a [pinned SDK](docs/sdk.md). The runner selects a snapshot, not your working tree:
 
 ```sh
 cargo kiri check --workspace --all-targets
@@ -20,13 +27,13 @@ cargo kiri build --workspace --all-targets --kiri-out /tmp/kiri-new-output
 cargo kiri test --workspace --tests
 ```
 
-Use a new absolute path for the build output. By default Kiri caches the outputs of the Cargo command as a group. The public [`--kiri-units` experiment](docs/planner.md) can reuse individual compiler outputs on a miss, but is limited to native `test --lib` with pure Rust path dependencies.
+Use a new absolute path for the build output. By default Kiri caches the outputs of the Cargo command as a group. The [`--kiri-units` experiment](docs/planner.md) reuses individual compiler outputs on a restricted set of native library tests.
 
-**Ordinary Cargo commands work in a private prototype, not the public client.** In an isolated checkout we ran `cargo kiri enable`, then ordinary `cargo build` and `cargo test`, then `cargo kiri disable`. The wrapper passed compiler calls through unchanged. Cargo decided what to rebuild; Kiri didn’t fetch or publish artifacts in this mode.
+On Linux, build with `--features native-wrapper` for project-local `cargo kiri enable`, `status` and `disable`. Normal compiler calls pass through. The [sealed compiler cache](docs/qualification.md#native-compiler-cache-gate) is a separate experiment, not the default behavior of `enable`.
 
 ## What changed-revision reuse has shown
 
-Two local fixtures compared an unpublished development build with fresh-target Cargo. The counts are compiler invocations, not elapsed time:
+Two local fixtures compared an earlier development build with fresh-target Cargo. The counts are compiler invocations, not elapsed time:
 
 | Edit | Fresh Cargo | Kiri | What Kiri reused |
 | --- | ---: | ---: | --- |
@@ -38,6 +45,8 @@ Initial capture required extra compilation. These fixtures don’t establish gen
 See the [qualification results](docs/results.md) for the controls, failures and limits, the [roadmap](ROADMAP.md) for compatibility, or the [contributor guide](CONTRIBUTING.md) to report a case that rebuilds too much or reuses the wrong output.
 
 ## Explore the design
+
+[Trace one cache decision](docs/planner.md#run-the-planner) with `cargo test --locked --test demand trace_a_pruned_diamond -- --nocapture`. No server or SDK required.
 
 - [Why Kiri?](docs/why-kiri.md) — where existing tools fit and when looking up the final output saves work.
 - [Architecture](docs/architecture.md) — follow a request from source snapshot to fresh test verdict.

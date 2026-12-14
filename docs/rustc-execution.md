@@ -4,13 +4,13 @@ This standalone driver resolves fixed rustc actions (single or graph), not a Car
 
 ## Gates before a live trial
 
-1. On a credential-free Linux ARM64 build runner, acquire the reviewed standalone package/lock and pinned Rust 1.94.0 distribution as in [qualification](qualification.md#independent-acquisition-and-qualification). On the network-isolated build runner, from `/`, using its `run_cargo` helper:
+1. On a credential-free Linux ARM64 runner with Rust 1.94.0 and verified offline dependencies, run from the source root:
 
    ```sh
-   run_cargo test --all-targets
-   run_cargo test --features remote-execution --all-targets
-   run_cargo build --release --features remote-execution --bin kiri-rustc-re
-   sha256sum "$NEW/target/release/kiri-rustc-re" "$NEW/sfc/Cargo.lock"
+   cargo test --locked --offline --all-targets
+   cargo test --locked --offline --features remote-execution --all-targets
+   cargo build --locked --offline --release --features remote-execution --bin kiri-rustc-re
+   sha256sum target/release/kiri-rustc-re Cargo.lock
    ```
 
    The feature tests use synthetic stream events, including disconnects and errors; these are not worker evidence. Install only the reviewed binary at a canonical operator-owned path on the dedicated unprivileged Linux ARM64 client. No build or checkout credentials on the client.

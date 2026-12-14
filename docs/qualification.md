@@ -17,7 +17,7 @@ These commands use the checked-in `Cargo.lock` and public crates.io packages. Th
 
 The [integration test](../tests/offline.rs) builds a three-crate workspace, removes the intermediate libraries from the cache and runs the tests again in a fresh process. The second run must pass with one lookup, two object reads and no compilation. Then the test changes a dependency so the assertion must fail. It also checks that Kiri rejects missing or corrupt artifacts.
 
-**This test needs a custom Linux environment.** The repository doesn't yet include a ready-to-use SDK image or a script to build one. If you have only a checkout, stop after the regular tests above.
+**This test needs a custom Linux environment.** Prepare a [local SDK](sdk-build.md) from verified inputs. If you have only a checkout, stop after the regular tests above.
 
 The [sandbox code](../src/policy.rs) currently expects:
 
@@ -53,3 +53,19 @@ cargo kiri test --workspace --tests
 Make sure `cargo-kiri` is on `PATH`. Compare both runs with `cargo kiri test --workspace --tests --kiri-control` on the writer. Check that the reader actually hit the cache, compiled nothing and ran the same tests with the same results. A matching exit code alone isn't enough.
 
 See [cache and trust](cache.md) for the security model, [performance](performance.md) for timing comparisons and [results](results.md) for what has actually passed.
+
+## Native compiler cache gate
+
+Use an isolated, unprivileged Linux ARM64 runner with the verified SDK above, `KIRI_PROOF_SDK` set to its SHA-256, native linker, bubblewrap, `/usr/bin/python3` for the post-exec signal probe, POSIX ACL xattrs and `flock`. Run the following separately from the other feature modes:
+
+```sh
+cargo test --locked --offline --features native-wrapper --bin kiri-rustc-wrapper
+cargo test --locked --offline --features native-wrapper --test native_wrapper -- --include-ignored --test-threads=1
+cargo test --locked --offline --features native-wrapper --test native_cache -- --ignored --test-threads=1
+```
+
+The [fixture](../tests/native_cache.rs) requires actual cache evidence, changed inputs, a fresh failing test and safe fallback on corruption. A successful Cargo exit alone is insufficient.
+
+## Operator boundary
+
+Keep client identities outside the build sandbox. Verify producer and read-only consumer permissions independently at the server. See [storage qualification](native-buildbarn.md) and [the separate execution trial](rustc-execution.md).
