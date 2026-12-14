@@ -103,6 +103,158 @@ fn run(root: &Path, case: &str, role: &str, expected: &str, listing: bool) -> Re
     Ok(stats)
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires isolated Linux ARM64 runner with the verified pilot SDK mounted"]
+fn no_run_exports_test_programs_on_publish_and_hit() -> Result<()> {
+    use sha2::{Digest, Sha256};
+    use std::{collections::BTreeSet, os::unix::fs::PermissionsExt, path::Component};
+
+    let tmp = tempfile::tempdir_in("/var/tmp")?;
+    let root = tmp.path();
+    let src = root.join("source");
+    let store = root.join("store");
+    for dir in [root, &store] {
+        fs::create_dir_all(dir)?;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    }
+    fixture::fixture(&src, "fail")?; // The app unit test would fail if launched.
+    let ws = src.join("Cargo.toml");
+    fs::write(
+        &ws,
+        fs::read_to_string(&ws)? + "default-members=[\"app\"]\n",
+    )?;
+    fs::create_dir(src.join("app/src/bin"))?;
+    fs::write(src.join("app/src/bin/helper.rs"), "fn main() {}\n")?;
+    fs::create_dir(src.join("app/tests"))?;
+    let integration = src.join("app/tests/handoff.rs");
+    fs::write(&integration, "#[test] fn never_run() { panic!() }\n")?;
+
+    let run = |role: &str, dest: &Path| -> Result<_> {
+        let output = Command::new(env!("CARGO_BIN_EXE_cargo-kiri"))
+            .current_dir("/")
+            .env_clear()
+            .env("KIRI_PROOF_SOURCE", &src)
+            .env("KIRI_PROOF_ROLE", role)
+            .env("KIRI_PROOF_CACHE", &store)
+            .env("KIRI_PROOF_SDK", std::env::var("KIRI_PROOF_SDK")?)
+            .args(["test", "--no-run", "--tests", "--kiri-out"])
+            .arg(dest)
+            .output()?;
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        let line = stderr.lines().rev().find_map(|s| s.strip_prefix("KIRI "));
+        let stats: Value =
+            serde_json::from_str(line.with_context(|| format!("no metrics: {stderr}"))?)?;
+        ensure!(
+            !String::from_utf8_lossy(&output.stdout).contains("test result:"),
+            "harness ran"
+        );
+        Ok((output.status, stats, stderr))
+    };
+    let mut published = None;
+    for (role, outcome) in [("writer", "published"), ("reader", "hit")] {
+        let dest = root.join(role);
+        let (status, stats, stderr) = run(role, &dest)?;
+        ensure!(status.success() && stats["outcome"] == outcome, "{stderr}");
+        ensure!(
+            stats["launched"] == 0 && stats.get("passed") == Some(&Value::Null),
+            "{stats}"
+        );
+        if role == "reader" {
+            ensure!(stats["compiles"] == 0, "reader compiled: {stats}");
+        }
+        let doc: Value = serde_json::from_slice(&fs::read(dest.join("inventory.json"))?)?;
+        let rows = doc["meta"]["test_programs"]
+            .as_array()
+            .context("missing test_programs")?;
+        let outputs = doc["manifest"]["outputs"]
+            .as_object()
+            .context("missing outputs")?;
+        let mut identities = BTreeSet::new();
+        let mut paths = BTreeSet::new();
+        for row in rows {
+            let package = row["package_id"].as_str().context("package_id")?;
+            ensure!(package.contains("app"), "unexpected package: {row}");
+            let kind = row["kind"].as_array().context("kind")?;
+            ensure!(kind.len() == 1, "unexpected kinds: {row}");
+            let kind = kind[0].as_str().context("kind name")?;
+            let name = row["name"].as_str().context("name")?;
+            let test = row["test"].as_bool().context("test flag")?;
+            ensure!(
+                identities.insert((kind, name, test)),
+                "duplicate identity: {row}"
+            );
+            let path = row["path"].as_str().context("program path")?;
+            ensure!(
+                path.starts_with("target/")
+                    && Path::new(path)
+                        .components()
+                        .all(|c| matches!(c, Component::Normal(_))),
+                "invalid path: {row}"
+            );
+            ensure!(paths.insert(path), "duplicate program path: {row}");
+            let filename = Path::new(path)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .context("program filename")?;
+            if test {
+                ensure!(
+                    filename.starts_with(&format!("{name}-")),
+                    "wrong harness path: {row}"
+                );
+            } else {
+                ensure!(filename == name, "wrong helper path: {row}");
+            }
+            let file = dest.join(path);
+            let meta = file.symlink_metadata()?;
+            ensure!(
+                meta.is_file() && meta.permissions().mode() & 0o7777 == 0o755,
+                "bad mode: {path}"
+            );
+            let bytes = fs::read(file)?;
+            let blob = outputs.get(path).context("program not in manifest")?;
+            ensure!(
+                blob["size"] == bytes.len() as u64
+                    && blob["hash"] == format!("{:x}", Sha256::digest(&bytes)),
+                "bad digest or size: {path}"
+            );
+        }
+        assert_eq!(
+            identities,
+            BTreeSet::from([
+                ("lib", "app", true),
+                ("test", "handoff", true),
+                ("bin", "helper", true),
+                ("bin", "helper", false)
+            ])
+        );
+        if let Some(writer_doc) = published.as_ref() {
+            assert_eq!(writer_doc, &doc, "reader inventory differs from writer");
+        } else {
+            published = Some(doc);
+        }
+    }
+
+    fs::write(
+        integration,
+        "compile_error!(\"broken integration target\");\n",
+    )?;
+    let dest = root.join("broken");
+    let (status, _, stderr) = run("writer", &dest)?;
+    ensure!(
+        status.code() == Some(101) && stderr.contains("broken integration target"),
+        "expected compiler diagnostic: {stderr}"
+    );
+    ensure!(!dest.try_exists()?, "failed build installed an output");
+    let (status, miss, _) = run("reader", &dest)?;
+    ensure!(
+        !status.success() && miss["reason"] == "reader-cache-miss",
+        "{miss}"
+    );
+    ensure!(!dest.try_exists()?, "reader installed a failed build");
+    Ok(())
+}
+
 // Separate processes, real workspace recipe and disk counters. The only authority for
 // the expected document remains AC/CAS, even when the payload is already present.
 #[test]

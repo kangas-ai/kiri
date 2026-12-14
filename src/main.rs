@@ -64,6 +64,8 @@ struct Meta {
     cargo_boundary: bool,
     inventory: Blob,
     build_targets: Vec<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    test_programs: Vec<cargo::TestProgram>,
     omitted_bytes: u64,
 }
 
@@ -82,9 +84,22 @@ impl Document {
             "inventory mismatch"
         );
         ensure!(
-            self.meta.cargo_units > 0 && (request.op == "test") != self.meta.launch.is_empty(),
+            self.meta.cargo_units > 0
+                && (request.op == "test" && !request.no_run) != self.meta.launch.is_empty(),
             "invalid target inventory"
         );
+        if request.no_run {
+            cargo::validate_programs(&self.meta.test_programs, &self.meta.executable)?;
+            ensure!(
+                outputs.len() == self.meta.executable.len() + 1,
+                "unexpected handoff payload"
+            );
+        } else {
+            ensure!(
+                self.meta.test_programs.is_empty(),
+                "unexpected program inventory"
+            );
+        }
         if request.op == "build" {
             ensure!(outputs.len() > 1, "missing build output");
         }
@@ -111,6 +126,27 @@ impl Document {
         // Check the document-specific contract before admitting the manifest.
         // Plan owns recipe, execution and named-output validation for all adapters.
         plan.observe(ACTION, Some(self.manifest.clone()))
+    }
+    // Read the installed pathname, not the producer or CAS pathname. The private
+    // staging directory becomes the public destination by a single rename.
+    fn verify_installed_programs(&self, root: &Path, io: &mut local::Io) -> Result<()> {
+        for program in &self.meta.test_programs {
+            let path = cargo::confined(root, &program.path)?;
+            let mut file = File::open(path)?;
+            ensure!(
+                file.metadata()?.mode() & 0o7777 == 0o755,
+                "wrong installed program mode"
+            );
+            io.transfer(
+                &mut file,
+                None,
+                self.manifest
+                    .outputs
+                    .get(&program.path)
+                    .context("unknown program")?,
+            )?;
+        }
+        Ok(())
     }
     fn payloads(&self) -> impl Iterator<Item = (&String, &Blob)> {
         self.manifest
@@ -169,7 +205,10 @@ fn make_document(work: &Path, built: Built, recipe: Blob, execution: Blob) -> Re
     }
     let mut build_targets = built.build_targets;
     build_targets.sort_by_cached_key(|row| row.to_string());
+    let mut test_programs = built.test_programs;
+    test_programs.sort_by(|a, b| a.path.cmp(&b.path));
     let meta = Meta {
+        test_programs,
         build_targets,
         launch: built.launch,
         diagnostics: built.diagnostics,
@@ -228,6 +267,7 @@ fn export_tree(
             fs::Permissions::from_mode(if retain.is_some() { mode & 0o500 } else { mode }),
         )?;
     }
+    document.verify_installed_programs(tmp.path(), &mut io)?;
     let inventory = serde_json::to_vec(document)?;
     if let Some(record) = retain {
         ensure!(
@@ -537,7 +577,7 @@ async fn run(start: Instant) -> Result<bool> {
         "contract":contract, "role":policy.role, "payload_objects":payloads.len(), "recipe":recipe, "manifest":record, "compiles":compiles, "probes":probes,
         "cargo_boundary":doc.meta.cargo_boundary, "cargo_units":doc.meta.cargo_units, "inventory":doc.meta.inventory,
         "harnesses":doc.meta.launch.len(), "launched":launched,
-        "passed":success, "prep_ms":prep_ms, "lookup_ms":lookup_ms, "usable_ms":usable_ms,
+        "passed":(!req.no_run).then_some(success), "prep_ms":prep_ms, "lookup_ms":lookup_ms, "usable_ms":usable_ms,
         "total_ms":start.elapsed().as_millis(), "payload_bytes":requested,
         "requested_bytes":if hit.is_some() && warm_io.is_none() { requested } else { 0 }, "manifest_bytes":record.size,
         "retain_receipt":receipt, "warm_io":warm_io,
@@ -561,6 +601,18 @@ async fn main() -> std::process::ExitCode {
     match result {
         Ok(true) => std::process::ExitCode::SUCCESS,
         Ok(false) => std::process::ExitCode::from(101),
+        Err(error)
+            if error
+                .downcast_ref::<std::process::ExitStatus>()
+                .and_then(|s| s.code())
+                == Some(101) =>
+        {
+            eprintln!(
+                "KIRI {}",
+                json!({"outcome":"failed", "reason":"Cargo failed; no publication", "total_ms":start.elapsed().as_millis()})
+            );
+            std::process::ExitCode::from(101)
+        }
         Err(error) => {
             // Never print server diagnostics, request metadata or private key paths.
             let reason = if let Some(status) = error.downcast_ref::<tonic::Status>() {
@@ -583,6 +635,23 @@ async fn main() -> std::process::ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn program_inventory_requires_exact_named_executables() -> Result<()> {
+        let row = cargo::TestProgram {
+            package_id: "example 1.0".into(),
+            name: "integration".into(),
+            kind: vec!["test".into()],
+            path: "target/debug/deps/integration".into(),
+            test: true,
+        };
+        let paths = BTreeSet::from([row.path.clone()]);
+        assert!(cargo::validate_programs(std::slice::from_ref(&row), &paths).is_ok());
+        assert!(cargo::validate_programs(&[row.clone(), row.clone()], &paths).is_err());
+        assert!(cargo::validate_programs(&[], &paths).is_err());
+        assert!(cargo::validate_programs(&[row], &BTreeSet::new()).is_err());
+        Ok(())
+    }
 
     #[test]
     fn final_manifest_binds_execution_inventory_and_output_scope() -> Result<()> {
