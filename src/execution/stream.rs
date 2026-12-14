@@ -24,14 +24,14 @@ enum Call {
 }
 trait Streams {
     type Updates: Stream<Item = std::result::Result<w::Operation, Status>> + Unpin;
-    async fn open(&mut self, call: Call) -> std::result::Result<Self::Updates, Status>;
+    async fn open(&mut self, call: Call) -> Result<Self::Updates>;
 }
 
 async fn open<I: Message + Send + Sync + 'static>(
     channel: Channel,
     path: &'static str,
     input: I,
-) -> std::result::Result<Streaming<w::Operation>, Status> {
+) -> Result<Streaming<w::Operation>> {
     let mut grpc = Grpc::new(channel).max_decoding_message_size(256 << 10);
     grpc.ready()
         .await
@@ -49,7 +49,7 @@ async fn open<I: Message + Send + Sync + 'static>(
 }
 impl Streams for Channel {
     type Updates = Streaming<w::Operation>;
-    async fn open(&mut self, call: Call) -> std::result::Result<Self::Updates, Status> {
+    async fn open(&mut self, call: Call) -> Result<Self::Updates> {
         match call {
             Call::Execute(req) => open(self.clone(), EXECUTE, req).await,
             Call::Wait(req) => open(self.clone(), WAIT, req).await,
@@ -252,7 +252,7 @@ async fn drive(
         };
         let result = match timeout(IDLE, service.open(call)).await {
             Ok(Ok(stream)) => drain(stream, &mut name, action, spec, IDLE).await,
-            Ok(Err(status)) => Err(status.into()),
+            Ok(Err(error)) => Err(error),
             Err(_) => Err(Status::deadline_exceeded("opening stream").into()),
         };
         match result {

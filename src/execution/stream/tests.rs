@@ -42,7 +42,7 @@ struct Fake {
 }
 impl Streams for Fake {
     type Updates = stream::Iter<std::vec::IntoIter<Event>>;
-    async fn open(&mut self, call: Call) -> std::result::Result<Self::Updates, Status> {
+    async fn open(&mut self, call: Call) -> Result<Self::Updates> {
         self.calls.push(call);
         Ok(stream::iter(
             self.replies.pop_front().expect("unexpected RPC"),
