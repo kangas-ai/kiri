@@ -62,6 +62,13 @@ jobs:
           export PATH="$RUST_BIN:$PATH"
           cargo test --locked --offline --test checkout_oracle checkout_input_mutations_match_clean_cargo -- --exact --ignored | tee "$RUNNER_TEMP/input-oracle-result"
           grep -Fq 'test result: ok. 1 passed;' "$RUNNER_TEMP/input-oracle-result"
+      - name: Compare Cargo-owned workspace targets to clean Cargo
+        if: runner.arch == 'ARM64' && matrix.toolchain == 'pinned'
+        run: |
+          set -o pipefail
+          export PATH="$RUST_BIN:$PATH"
+          cargo test --locked --offline --test checkout_oracle locked_workspace_matches_clean_cargo -- --exact --ignored | tee "$RUNNER_TEMP/workspace-oracle-result"
+          grep -Fq 'test result: ok. 1 passed;' "$RUNNER_TEMP/workspace-oracle-result"
       - name: Check native wrapper admission
         if: runner.arch == 'ARM64' && matrix.toolchain == 'pinned'
         run: cargo test --locked --offline --features native-wrapper --bin kiri-rustc-wrapper

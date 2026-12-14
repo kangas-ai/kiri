@@ -55,7 +55,7 @@ With that environment ready, set `KIRI_PROOF_SDK` to the verified digest and run
 cargo test --locked --offline --features offline-proof --test offline -- --ignored --nocapture
 ```
 
-Require all four ignored tests in `tests/offline.rs` to run and pass. `offline-proof` uses a local disk cache and synthetic build stamps. It needs no credentials.
+Require all ignored tests in `tests/offline.rs` to run and pass. In particular, `no_fail_fast_is_a_fresh_harness_policy` checks that `test --tests --no-fail-fast` runs the next harness after a failed test, even on a reader hit, without turning the final verdict green. Without the flag Kiri still stops at the first failed harness. Replay treats exec failures and signal-like exits (126 and higher) as fatal rather than ordinary test verdicts. The flag does not change sandbox permissions. `offline-proof` uses a local disk cache and synthetic build stamps. It needs no credentials.
 
 ## Try a shared cache
 

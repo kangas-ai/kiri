@@ -9,6 +9,7 @@ mod leaves;
 mod local;
 #[cfg(all(test, feature = "offline-proof", target_os = "linux"))]
 mod local_hot_tests;
+mod nextest;
 mod policy;
 #[cfg(all(feature = "native-wrapper", target_os = "linux"))]
 mod project_config;
@@ -67,6 +68,8 @@ struct Meta {
     build_targets: Vec<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     test_programs: Vec<cargo::TestProgram>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    nextest_workspace: Option<serde_json::Value>,
     omitted_bytes: u64,
 }
 
@@ -89,6 +92,17 @@ impl Document {
                 && (request.op == "test" && !request.no_run) != self.meta.launch.is_empty(),
             "invalid target inventory"
         );
+        ensure!(
+            request.nextest == self.meta.nextest_workspace.is_some(),
+            "nextest metadata mismatch"
+        );
+        if let Some(workspace) = &self.meta.nextest_workspace {
+            ensure!(
+                !self.meta.cargo_boundary,
+                "unsupported runtime closure: build script"
+            );
+            nextest::summary(workspace, &self.meta.test_programs)?;
+        }
         if request.no_run {
             cargo::validate_programs(&self.meta.test_programs, &self.meta.executable)?;
             ensure!(
@@ -210,6 +224,7 @@ fn make_document(work: &Path, built: Built, recipe: Blob, execution: Blob) -> Re
     test_programs.sort_by(|a, b| a.path.cmp(&b.path));
     let meta = Meta {
         test_programs,
+        nextest_workspace: built.nextest_workspace,
         build_targets,
         launch: built.launch,
         diagnostics: built.diagnostics,
@@ -269,6 +284,9 @@ fn export_tree(
         )?;
     }
     document.verify_installed_programs(tmp.path(), &mut io)?;
+    if let Some(workspace) = &document.meta.nextest_workspace {
+        nextest::install(tmp.path(), workspace, &document.meta.test_programs)?;
+    }
     let inventory = serde_json::to_vec(document)?;
     if let Some(record) = retain {
         ensure!(
@@ -569,9 +587,11 @@ async fn run(start: Instant) -> Result<bool> {
     let mut success = true;
     for launch in &doc.meta.launch {
         launched += 1;
-        if !launch.run(&policy, work, &req.filter).await? {
+        if !launch.run(&policy, work, &req).await? {
             success = false;
-            break;
+            if !req.no_fail_fast {
+                break;
+            }
         }
     }
     let (export_io, receipt) = if let Some(warm::Output::Create(dest)) = &req.warm {
