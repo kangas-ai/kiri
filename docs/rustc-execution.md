@@ -260,6 +260,26 @@ substitute the graph fixture, synthesize argv, or infer a Bazel label from the f
 
 ### Ring 0.17.14: three reviewed roots
 
+**Seeded recipe hold (ops `5986806`): do not start a build or RE trial.** The inventory
+includes 25 host proc-macro `.so` files. They execute *inside rustc*, before linking. No
+operator approval boolean, hash list, ELF class, `ldd`/`DT_NEEDED` listing or successful
+control replay establishes their behavior. The observer and action planner refuse them;
+the legacy single-root shape is not a workaround.
+
+To lift this gate, a separate reviewed contract must bind each library's bytes to its actual
+Cargo producer record (package/source, target kind `proc-macro`, features/profile, host
+compiler/SDK and build inputs), and bind the transitive loader/runtime closure to immutable
+paths and bytes. It must also bind an enforced worker **and control** sandbox: no network or
+ambient mounts, credentials, config, environment, filesystem reads, helper processes or
+nondeterministic observations outside the declared model. Trace evidence may identify needed
+inputs but cannot replace enforcement. These requirements are not implemented or attested by
+this pin. If any observation cannot be modelled and sealed, keep the target refused.
+
+Only after the complete frozen recipe is representable should ops run **two fresh builds**
+with the same policy and independently compare all dependency digests, the executable digest
+and size, and the same 14 fresh test outcomes on each. A seeded recipe is not a result.
+Authorize real RE separately after these checks; do not infer a warm or cold graph result.
+
 Use this extension only for the observed two Rust dependency search paths and **one** ring
 native search path. In the private review, add `roots` with keys `target`, `host`, `native`
 whose values are canonical absolute, pairwise disjoint directories on immutable mounts.

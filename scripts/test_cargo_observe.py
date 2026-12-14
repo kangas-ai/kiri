@@ -179,6 +179,18 @@ class Observer(unittest.TestCase):
         got = json.loads((self.state/'observation.json').read_bytes())
         self.assertEqual(got['native'],self.review['native']); self.assertEqual(got['argv'],self.args)
 
+    def test_seeded_proc_macros_remain_unrepresentable(self):
+        self.v2()
+        for i in range(25):
+            path = Path(self.review['roots']['host']) / f'libderive_{i}.so'
+            path.write_bytes(b'placeholder, not a loaded object'); self.pins[str(path)] = digest(path.read_bytes())
+        self.reviewfile.write_text(json.dumps(self.review))
+        result = self.cli('init', self.state, self.reviewfile)
+        self.assertIn(b'proc-macro-role-runtime-and-seal-unverified', result.stderr)
+        self.assertFalse(self.state.exists())
+        self.review['proc_macro_approved'] = True  # checkout assertions are not evidence
+        self.assert_bad_review()
+
     def test_v2_finish_rechecks_native_inputs(self):
         self.v2(); self.init(); self.assertEqual(self.wrap().returncode, 86)
         Path(next(iter(self.review['native']))).write_bytes(b'!<arch>\nchanged')

@@ -119,7 +119,7 @@ def reviewed(r):
     if 'roots' in r:
         review_roots(r)
         # A digest alone does not distinguish a proc macro from a native shared library.
-        need(not any(key.endswith('.so') for key in paths), 'untyped-shared-library')
+        need(not any(key.endswith('.so') for key in paths), 'proc-macro-role-runtime-and-seal-unverified')
     deps = {}
     for key,pin in paths.items():
         p = canonical(key)
