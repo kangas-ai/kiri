@@ -1,10 +1,20 @@
 # Contributing to Kiri
 
-The most useful bug report is a small example where Cargo and Kiri disagree. If changing one line should make a test fail but a restore still passes, start there.
+A useful first report is a small example where Kiri and Cargo disagree: change one input so a test should fail, and show whether the restored executable still passes. Kiri hasn't selected a license yet; please start with a report or design discussion rather than submitting code until contribution terms are clear.
 
-## Run the regular tests
+## Find the rule you're changing
 
-Use Linux ARM64 and Rust 1.94.0 to match the [tested configuration](docs/results.md). With rustup, run these from the repository root:
+| What must stay true | Where the decision is made | Test to start with |
+| --- | --- | --- |
+| A final hit requests only the named output, not its dependencies. A build key includes the actual dependency artifacts, not just their recipes. | [`Plan::observe`, `ready`, `execution` and `downloads`](src/lib.rs) | [`a_final_hit_only_reads_its_requested_output` and `execution_includes_concrete_dependency_outputs`](tests/demand.rs) |
+| A changed input rules out its consumers too. A missing file and a present, empty file are different inputs. | [`CapturedInputs::basis` and `Plan::retained_from`](src/lib.rs) | [Cold Cargo comparison](tests/cargo_invalidation.rs) for actual products; [invalidation model](tests/invalidation.rs) for incomplete evidence. |
+| A local target is a directory, not permission to skip Cargo. An ordinary wrapper call must preserve compiler behavior. | [`checkout::run`](src/checkout.rs) selects the target; the [wrapper entry point](src/bin/kiri-rustc-wrapper.rs) executes the next command. | [`checkout_dirty_retained_and_fallback`](tests/checkout.rs); [`probes_and_compiler_errors_match_direct_rustc`](tests/native_wrapper.rs). |
+| Only a writer may publish. Don't advertise a result before its blobs are available. | [`Remote::publish_files`](src/remote.rs) | [`publication_has_one_missing_query_and_no_ac_after_partial_cas`](src/remote/transport_tests.rs) checks which requests actually reached the in-memory peer. |
+| Never run missing or corrupt bytes. Even a valid final hit must launch the test rather than reuse a pass. | [Disk store](src/disk.rs) verifies bytes; [the request driver](src/main.rs) validates the manifest and launches the program. | [`cold_hit_leaf_failure_and_integrity`](tests/offline.rs) removes intermediates, changes a leaf, then removes or damages final objects. |
+
+## Run the checks that fit your change
+
+Use Linux ARM64 and Rust 1.94.0 to match the [recorded configuration](docs/results.md). From the repository root with rustup:
 
 ```sh
 rustup toolchain install 1.94.0 --profile minimal
@@ -13,18 +23,10 @@ cargo +1.94.0 test --locked --offline --all-targets
 cargo +1.94.0 test --locked --offline --all-targets --features offline-proof
 ```
 
-The first two commands need network access unless the toolchain and crates are already available. These commands pin Rust and the Cargo dependencies, not your OS or linker. They don't require cache credentials. The ignored integration test needs a separate sandbox and SDK; see [Testing Kiri](docs/qualification.md).
+Only setup needs network access if the toolchain or crates aren't already available. These suites **skip ignored tests**. For a host-target change, use the [checkout test](docs/checkout.md#qualification); for a restore or native-cache change, use the [corresponding sandbox gate](docs/qualification.md). A passing planner test is not a storage or compiler integration result.
 
-## Report a problem
+## Send a reproducible report
 
-Search [existing issues](https://github.com/kschzt/kiri/issues) first. Include the revision, operating system, architecture, toolchain, sanitized commands, expected result and actual result. Say what changed between runs and whether you kept the Cargo target, local store or remote cache. For a slowdown, compare with Cargo both with and without a retained target. See [timing boundaries](docs/performance.md).
+In a [public issue](https://github.com/kschzt/kiri/issues), include the revision, OS/architecture, toolchain, sanitized command, changed input, expected result and actual result. Say what persisted between processes: a Cargo target, a local artifact store or a shared cache. For a reuse change, include a case that must **not** hit and compare the verdict with uncached Cargo. For a speed claim, count the work removed and compare with retained-target Cargo as well as an empty target; see [timing boundaries](docs/performance.md).
 
-Use synthetic inputs. Don't attach raw logs, environment dumps, private source, paths or credentials. Don't publish details of an exploitable vulnerability in a public issue.
-
-## Where to start
-
-- Follow a final hit through [the planner tests](tests/demand.rs). What would fail if Kiri requested an unnecessary dependency?
-- Compare [the local fixture](tests/offline.rs) with the [setup guide](docs/qualification.md). Report the first prerequisite that wasn't clear.
-- For a behavior change, start with a failing regression and include a case that must still refuse reuse. For an optimization, count the work removed, not just elapsed time.
-
-Kiri hasn't selected a license yet. Please start with a report or design discussion rather than submitting code until contribution terms are clear.
+Use synthetic inputs. Don't post raw logs, environment dumps, private source, paths or credentials, or details of an exploitable vulnerability in a public issue.

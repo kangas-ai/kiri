@@ -1,35 +1,23 @@
 # Kiri
 
-**Fast Rust builds. Keep Cargo.** Kiri is an experimental build accelerator written in Rust, inspired by Chromium’s [Siso](https://chromium.googlesource.com/build/+/refs/heads/main/siso/). You can try it locally without a server or use a shared cache. Remote build execution (RBE) is optional and still in development.
+Kiri is an experimental Rust build accelerator that works with Cargo, inspired by Chromium’s [Siso](https://chromium.googlesource.com/build/+/refs/heads/main/siso/). It can reuse a compiled test executable, but never a test verdict.
 
 In Finnish, *kiri* is the burst of speed at the end of a race.
 
 Kiri’s goal is to reuse Rust compiler work **after the source changes**, even when Cargo starts with an empty `target/`. If you edit an application but neither of its libraries changes, the next build should be able to reuse both libraries and compile just the application. Cargo still resolves the dependencies; there’s no second set of build rules.
 
-Kiri looks for the requested output first. If the exact test executable is cached, Kiri can fetch it without retrieving the libraries used to link it. It runs the tests again rather than caching a pass or fail.
+**[Start here: make a test fail without recompiling it](docs/learn.md).** Run a tiny library's test, create one empty file, and run it again. Look for Cargo's `Fresh` next to a failing assertion. This five-minute Linux exercise uses the default client, no cache server or SDK; allow separately for building Kiri itself.
 
-## What you can run today
+## Which kind of reuse am I seeing?
 
-Start with [a local checkout](docs/checkout.md). Install the default client with `cargo install --locked --path . --bin cargo-kiri`. In a trusted project with its dependencies already available offline, try:
+| If you're running… | What happens |
+| --- | --- |
+| [`cargo kiri local` in a trusted checkout](docs/checkout.md) | Kiri selects a private target directory. In supported packages Cargo can reuse what's there; Cargo still decides whether to compile and runs the tests. |
+| [The planner trace](docs/planner.md#run-the-planner) | A test supplies cache replies and prints which files Kiri would request. Nothing is transferred. |
+| `cargo kiri enable` with the Linux `native-wrapper` feature | Ordinary compiler invocations pass through to the next compiler or wrapper. Enabling it is **not** enabling the [sealed compiler cache experiment](docs/qualification.md#native-compiler-cache-gate). |
+| [A configured cache reader](docs/qualification.md) | The runner selects a source snapshot and pinned SDK, not your working tree. On a final test hit it verifies and restores the requested output without compiling its dependencies, then runs the test. |
 
-```sh
-mkdir -m 700 "$HOME/kiri-private"
-cargo kiri local "$HOME/kiri-private" test --verbose
-```
-
-Run the test again. For a supported dependency-free package, Cargo rechecks the retained target. Other projects may get a fresh target. This is not a shared-cache hit.
-
-For shared storage, follow [Testing Kiri](docs/qualification.md). The following commands need a configured Linux ARM64 runner with a [pinned SDK](docs/sdk.md). The runner selects a snapshot, not your working tree:
-
-```sh
-cargo kiri check --workspace --all-targets
-cargo kiri build --workspace --all-targets --kiri-out /tmp/kiri-new-output
-cargo kiri test --workspace --tests
-```
-
-Use a new absolute path for the build output. By default Kiri caches the outputs of the Cargo command as a group. The [`--kiri-units` experiment](docs/planner.md) reuses individual compiler outputs on a restricted set of native library tests.
-
-On Linux, build with `--features native-wrapper` for project-local `cargo kiri enable`, `status` and `disable`. Normal compiler calls pass through. The [sealed compiler cache](docs/qualification.md#native-compiler-cache-gate) is a separate experiment, not the default behavior of `enable`.
+The configured client caches a Cargo command's outputs as a group by default. [`--kiri-units`](docs/planner.md#where-the-model-stops) experiments with reuse of individual compiler outputs for selected native library tests. Neither shared storage nor the local exercise requires remote execution; [execution workers](docs/remote-execution.md) are a separate experiment.
 
 ## What changed-revision reuse has shown
 
@@ -45,8 +33,6 @@ Initial capture required extra compilation. These fixtures don’t establish gen
 See the [qualification results](docs/results.md) for the controls, failures and limits, the [roadmap](ROADMAP.md) for compatibility, or the [contributor guide](CONTRIBUTING.md) to report a case that rebuilds too much or reuses the wrong output.
 
 ## Explore the design
-
-[Study one source edit](docs/learn.md): predict which libraries can be reused, compare the prediction with files from a cold Cargo build, then run the stale and fresh executables. Start with the short planner trace; the cold comparison needs Linux. Neither needs a cache server or a mounted SDK.
 
 - [Why Kiri?](docs/why-kiri.md) — where existing tools fit and when looking up the final output saves work.
 - [Architecture](docs/architecture.md) — follow a request from source snapshot to fresh test verdict.
