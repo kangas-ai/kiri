@@ -1,6 +1,6 @@
 # Kiri
 
-Kiri is an experimental Rust build accelerator that works with Cargo, inspired by Chromium’s [Siso](https://chromium.googlesource.com/build/+/refs/heads/main/siso/). It can reuse a compiled test executable, but never a test verdict.
+Kiri is an experimental Rust build accelerator for Cargo, inspired by [Siso](https://chromium.googlesource.com/build/+/refs/heads/main/siso/). Kiri grew out of experience running remote builds for Chromium. You can use it locally or connect it to a shared build cache. Kiri reuses compiled programs, never test verdicts.
 
 In Finnish, *kiri* is the burst of speed at the end of a race.
 
