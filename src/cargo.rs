@@ -20,6 +20,8 @@ pub struct Request {
     pub flags: Vec<String>,
     pub units: bool,
     pub no_run: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub nextest: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub git: Option<crate::vendor::Git>,
     #[serde(skip)]
@@ -53,6 +55,7 @@ impl Request {
             warm: None,
             units: false,
             no_run: false,
+            nextest: false,
             control: false,
         };
         while let Some(arg) = it.next() {
@@ -77,6 +80,7 @@ impl Request {
                         }
                     }
                 }
+                "--kiri-nextest" if !out.nextest => out.nextest = true,
                 "--kiri-control" => out.control = true,
                 "--kiri-units" => out.units = true,
                 "--kiri-subdir" => {
@@ -116,6 +120,9 @@ impl Request {
                 }
                 _ => bail!("unsupported Cargo option; use uncached Cargo"),
             }
+        }
+        if out.nextest {
+            crate::nextest::check_request(&out)?;
         }
         if out.no_run {
             ensure!(
@@ -346,6 +353,7 @@ pub struct Built {
     pub cargo_units: usize,
     pub inventory: BTreeSet<Blob>,
     pub build_targets: Vec<Value>,
+    pub nextest_workspace: Option<Value>,
     pub test_programs: Vec<TestProgram>,
     pub omitted_bytes: u64,
 }
@@ -361,6 +369,11 @@ pub async fn compile(p: &Policy, work: &Path, request: &Request) -> Result<Built
             "/pilot/record".into(),
         );
     }
+    let nextest_workspace = if request.nextest {
+        Some(crate::nextest::capture(p, work, request).await?)
+    } else {
+        None
+    };
     let mut command = sandbox(p, work, &request.cwd, true, &env)?;
     command
         .args(["/opt/rust/bin/cargo", &request.op])
@@ -388,7 +401,10 @@ pub async fn compile(p: &Policy, work: &Path, request: &Request) -> Result<Built
     }
     let mut child = command.stdout(Stdio::piped()).spawn()?;
     let mut pipe = BufReader::new(child.stdout.take().context("Cargo stdout")?).lines();
-    let mut built = Built::default();
+    let mut built = Built {
+        nextest_workspace,
+        ..Built::default()
+    };
     let mut tests = BTreeSet::new();
     let mut finished = false;
     let mut diagnostic_bytes = 0;
@@ -464,6 +480,9 @@ pub async fn compile(p: &Policy, work: &Path, request: &Request) -> Result<Built
                 ))?);
                 if let Some(exe) = msg["executable"].as_str() {
                     ensure!(exe.starts_with("/target/"), "unexpected executable path");
+                    if let Some(workspace) = &built.nextest_workspace {
+                        crate::nextest::check_artifact(workspace, &msg)?;
+                    }
                     if request.no_run {
                         built.test_programs.push(TestProgram {
                             package_id: msg["package_id"]
