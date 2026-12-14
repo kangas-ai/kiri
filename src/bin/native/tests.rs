@@ -34,23 +34,32 @@ if sig.value != signal.SIGKILL:
 
 #[test]
 fn jobserver_text_is_not_evidence_of_live_handles() {
-    use std::os::fd::{FromRawFd, OwnedFd};
-    let mut pipe = [-1; 2];
-    assert_eq!(unsafe { libc::pipe(pipe.as_mut_ptr()) }, 0);
-    let (read, write) = unsafe { (OwnedFd::from_raw_fd(pipe[0]), OwnedFd::from_raw_fd(pipe[1])) };
-    let pair = format!("{},{}", pipe[0], pipe[1]);
+    use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
+    let (reader, writer) = std::io::pipe().unwrap();
+    let (r, w) = (reader.as_raw_fd(), writer.as_raw_fd());
+    let path_only = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH)
+        .open(format!("/proc/self/fd/{r}"))
+        .unwrap();
+    let p = path_only.as_raw_fd();
+    for fd in [r, w, p] {
+        // F_SETFD takes an int; the fixture owns each fd throughout the probe.
+        assert_eq!(unsafe { libc::fcntl(fd, libc::F_SETFD, 0) }, 0);
+    }
+    let pair = format!("{r},{w}");
     let flags = format!("-j --jobserver-fds={pair} --jobserver-auth={pair}");
     assert!(super::identity::live_jobserver(&flags));
     assert!(!super::identity::live_jobserver(&format!(
-        "-j --jobserver-auth={},{}",
-        pipe[1], pipe[0]
+        "-j --jobserver-auth={w},{r}"
+    )));
+    assert!(!super::identity::live_jobserver(&format!(
+        "-j --jobserver-auth={p},{w}"
     )));
     assert_eq!(
-        unsafe { libc::fcntl(pipe[0], libc::F_SETFD, libc::FD_CLOEXEC) },
+        unsafe { libc::fcntl(r, libc::F_SETFD, libc::FD_CLOEXEC) },
         0
     );
-    assert!(!super::identity::live_jobserver(&flags));
-    drop((read, write));
     assert!(!super::identity::live_jobserver(&flags));
 }
 

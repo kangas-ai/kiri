@@ -137,8 +137,10 @@ pub fn copy(f: &mut File, dest: &Path, key: &Blob, verify: bool, io: &mut Io) ->
     #[cfg(target_os = "linux")]
     let cloned = {
         use std::os::fd::AsRawFd;
-        // Both descriptors are live, and FICLONE takes the source fd by value. Distinct inodes.
-        if unsafe { libc::ioctl(out.as_raw_fd(), libc::FICLONE, f.as_raw_fd()) } == 0 {
+        // FICLONE takes the live source fd by value in the ioctl argument word,
+        // not a pointer to an int. create_new supplied a distinct destination.
+        let source = f.as_raw_fd() as libc::c_ulong;
+        if unsafe { libc::ioctl(out.as_raw_fd(), libc::FICLONE, source) } == 0 {
             true
         } else {
             let err = std::io::Error::last_os_error();

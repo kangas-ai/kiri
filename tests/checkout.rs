@@ -87,13 +87,30 @@ fn checkout_dirty_retained_and_fallback() -> Result<()> {
     ensure!(fs::read_dir(&cache)?
         .flatten()
         .any(|e| e.path().join("debug/libdiskprobe.rlib").is_file()));
+    let check_reason = |code, reason: &str| -> Result<String> {
+        let log = invoke(&root, &cache, "check", code, false)?;
+        let prefix = format!("KIRI local uncached reason={reason} target=");
+        ensure!(log.lines().any(|line| line.starts_with(&prefix)), "{log}");
+        Ok(log)
+    };
+    let asset = root.join("src/private-project-name.txt");
+    fs::write(&asset, "not a Rust source")?;
+    check_reason(0, "nonstandard-source")?;
+    fs::remove_file(asset)?;
+    // Kiri cannot read this as Rust text, but Cargo need not read an unused module.
+    let unreadable_text = root.join("src/private_project_name.rs");
+    fs::write(&unreadable_text, [0xff])?;
+    check_reason(0, "identity-unavailable")?;
+    fs::remove_file(unreadable_text)?;
     fs::write(root.join("build.rs"), "fn main() {}")?;
-    ensure!(invoke(&root, &cache, "check", 0, false)?.contains("local uncached"));
+    check_reason(0, "build-script")?;
     fs::write(
         root.join("build.rs"),
         "compile_error!(\"must execute\"); fn main() {}",
     )?;
-    ensure!(invoke(&root, &cache, "check", 101, false)?.contains("local uncached"));
+    ensure!(check_reason(101, "build-script")?.contains("error: must execute"));
+    fs::write(root.join("Cargo.toml"), "not valid toml")?;
+    check_reason(101, "metadata-unavailable")?;
     let alias = base.join("alias");
     symlink(&cache, &alias)?;
     invoke(&root, &alias, "build", 1, false)?;

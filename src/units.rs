@@ -28,6 +28,35 @@ struct Unit {
     deps: BTreeSet<String>,
 }
 
+impl Unit {
+    // The recipe and rustc sandbox must see the same ordered package subtree.
+    // SDK crates are bound by the blueprint shape, not by host source files.
+    fn source_files<'a>(
+        &self,
+        source: &'a Inventory,
+    ) -> Result<impl Iterator<Item = (&'a String, &'a (u32, Blob))>> {
+        let prefix = if let Some(dir) = self.package.strip_prefix("/src/") {
+            let prefix = format!("{dir}/");
+            ensure!(
+                source.contains_key(&format!("{prefix}Cargo.toml")),
+                "missing package"
+            );
+            Some(prefix)
+        } else {
+            ensure!(
+                source.contains_key("Cargo.lock"),
+                "vendor requires workspace lock"
+            );
+            None
+        };
+        Ok(prefix.into_iter().flat_map(move |prefix| {
+            source
+                .range(prefix.clone()..)
+                .take_while(move |(name, _)| name.starts_with(&prefix))
+        }))
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Blueprint {
@@ -343,25 +372,7 @@ fn graph(bp: &Blueprint, source: &Inventory) -> Result<Plan> {
             parsed == *name && validated.deps == unit.deps && validated.package == unit.package,
             "inconsistent unit"
         );
-        let files: Vec<_> = if let Some(dir) = unit.package.strip_prefix("/src/") {
-            let prefix = format!("{dir}/");
-            ensure!(
-                source.contains_key(&format!("{prefix}Cargo.toml")),
-                "missing package"
-            );
-            source
-                .iter()
-                .filter(|(k, _)| k.starts_with(&prefix))
-                .collect()
-        } else {
-            // No host paths or selective dep-info reads. The blueprint binds the
-            // complete SDK including vendor, and the locked Cargo resolution.
-            ensure!(
-                source.contains_key("Cargo.lock"),
-                "vendor requires workspace lock"
-            );
-            Vec::new()
-        };
+        let files: Vec<_> = unit.source_files(source)?.collect();
         let inputs = Blob::of(&(
             "kiri/isolated-rustc/3",
             &bp.shape,
@@ -449,15 +460,7 @@ async fn rustc(
         fs::create_dir(root.join(dir))?;
     }
     cargo::scripts(root)?;
-    let prefix = unit
-        .package
-        .strip_prefix("/src/")
-        .map(|dir| format!("{dir}/"));
-    for (name, (mode, _)) in source.iter().filter(|(k, _)| {
-        prefix
-            .as_ref()
-            .is_some_and(|dir| k.starts_with(dir.as_str()))
-    }) {
+    for (name, (mode, _)) in unit.source_files(source)? {
         let dest = root.join("src").join(name);
         if *mode == 0o40755 {
             fs::create_dir_all(dest)?;
@@ -887,6 +890,40 @@ mod tests {
         fs::remove_file(work.join(&meta[1..]))?;
         std::os::unix::fs::symlink(work.join(&archive[1..]), work.join(&meta[1..]))?;
         assert_eq!(reason(meta), "extern: metadata, missing captured pair");
+        Ok(())
+    }
+
+    #[test]
+    fn package_view_is_ordered_and_excludes_prefix_neighbors() -> Result<()> {
+        let mut unit = Unit {
+            cwd: "/src".into(),
+            args: vec![],
+            env: BTreeMap::new(),
+            package: "/src/app".into(),
+            deps: BTreeSet::new(),
+        };
+        let mut source = Inventory::new();
+        for path in [
+            "app/src/lib.rs",
+            "app2/x",
+            "app/Cargo.toml",
+            "app-old/x",
+            "app",
+        ] {
+            source.insert(path.into(), (0o100644, Blob::bytes(b"")));
+        }
+        let names: Vec<_> = unit
+            .source_files(&source)?
+            .map(|(p, _)| p.as_str())
+            .collect();
+        assert_eq!(names, ["app/Cargo.toml", "app/src/lib.rs"]);
+        source.remove("app/Cargo.toml");
+        assert!(unit.source_files(&source).is_err());
+
+        unit.package = "/opt/vendor/app".into();
+        assert!(unit.source_files(&source).is_err());
+        source.insert("Cargo.lock".into(), (0o100644, Blob::bytes(b"")));
+        assert_eq!(unit.source_files(&source)?.count(), 0);
         Ok(())
     }
 
