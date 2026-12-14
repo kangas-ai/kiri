@@ -19,15 +19,9 @@ Now restore the direct `suite → common/lib` edge removed by the test. Even wit
 
 ## Check the prediction against Cargo
 
-On an isolated offline Linux runner with `RUST_BIN` pointing to the native toolchain bin directory, run:
+The diamond supplies hit and miss replies; it doesn't tell you whether an old product is valid after a source edit. [Study one source edit](learn.md#2-compare-the-prediction-with-cold-cargo) runs the complementary check. `Plan::retained_from` compares a particular producer's input record with today's inputs, ruling out its consumers too if a dependency changed. Its answer is a set of candidates, not a lookup result.
 
-```sh
-cargo test --locked --offline --test cargo_invalidation retention_matches_cold_cargo_products -- --ignored --exact --nocapture
-```
-
-The [fixture](../tests/cargo_invalidation.rs) predicts which products should survive an edit **before** it runs fresh Cargo. Creating an empty optional file changes a build script’s answer from missing to present. Editing only the left library then changes the application but should spare the script and the right library. A repeated cold build checks for unstable bytes. The oracle compares real output bytes, not Kiri’s hit counters. Agreement on this fixture does not establish that arbitrary build scripts have complete input coverage.
-
-Follow the [unit adapter](../src/units.rs) from `capture` through `graph` to `build`. The [application edit test](../tests/offline.rs) changes an assertion so the new executable must fail. A stale hit would make the test pass for the wrong reason.
+In the [cold Cargo differential](../tests/cargo_invalidation.rs), compare that set with the generated file, rlibs and executable Cargo actually produced. Then compare the old executable's successful exit after the edit with the new executable's failure. For the step from candidate to actual reuse, follow the [unit adapter](../src/units.rs) from `capture` through `graph` to `build` and the [local-store experiment](learn.md#what-would-count-as-an-actual-hit).
 
 ## Two identities
 

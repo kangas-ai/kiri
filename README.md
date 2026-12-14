@@ -46,7 +46,7 @@ See the [qualification results](docs/results.md) for the controls, failures and 
 
 ## Explore the design
 
-[Trace one cache decision](docs/planner.md#run-the-planner) with `cargo test --locked --test demand trace_a_pruned_diamond -- --nocapture`. No server or SDK required.
+[Study one source edit](docs/learn.md): predict which libraries can be reused, compare the prediction with files from a cold Cargo build, then run the stale and fresh executables. Start with the short planner trace; the cold comparison needs Linux. Neither needs a cache server or a mounted SDK.
 
 - [Why Kiri?](docs/why-kiri.md) — where existing tools fit and when looking up the final output saves work.
 - [Architecture](docs/architecture.md) — follow a request from source snapshot to fresh test verdict.

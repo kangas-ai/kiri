@@ -1,6 +1,10 @@
 use anyhow::{ensure, Result};
 use std::{fs, path::Path};
 
+pub fn left_source(value: u32) -> String {
+    format!("pub fn value() -> u32 {{ {value} }}\n")
+}
+
 pub fn fixture(path: &Path, variant: &str) -> Result<()> {
     let vendor = variant.starts_with("vendor-");
     let dynamic = variant.starts_with("dynamic-");
@@ -46,8 +50,7 @@ pub fn fixture(path: &Path, variant: &str) -> Result<()> {
                 };
                 format!("{marker}#[test] fn sum() {{ assert_eq!(left::value()+right::value(), {expected}); }}\n")
             }
-            "left" if variant == "leaf" => "pub fn value() -> u32 { 6 }\n".to_string(),
-            "left" => "pub fn value() -> u32 { 3 }\n".to_string(),
+            "left" => left_source(if variant == "leaf" { 6 } else { 3 }),
             _ => "pub fn value() -> u32 { 4 }\n".to_string(),
         };
         let text = if vendor && name == "left" {
