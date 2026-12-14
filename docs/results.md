@@ -2,6 +2,14 @@
 
 [How to reproduce the fixture](qualification.md) · [How to read timings](performance.md) · [Architecture](architecture.md)
 
+## 2026-12-14 — Planner and Cargo correctness
+
+[Revision `7ddb387`](https://github.com/kschzt/kiri/tree/7ddb387f9ce6df06cfd912c69f2459e9182fa580) passed the Linux ARM64 all-targets suites in three configurations: default, `remote-execution` and `offline-proof`. Both release binaries (`cargo-kiri` and `kiri-rustc-wrapper`) built successfully.
+
+All nine planner tests passed, including rejection of a cache hit with the right leaf recipe but the wrong execution identity. In the [Cargo exercise](learn.md), the old executable still passed after a source edit. Fresh Cargo rebuilt the program and it failed as expected. The distinction matters: running a test again is useful only if the executable reflects the current inputs.
+
+The two sealed native-cache fixtures and four offline SDK fixtures also passed. The [four-arm comparison](performance.md) passed four tests on synthetic records. **These are correctness results, not measured speedups.** No remote worker was used, and Clippy was unavailable on this runner.
+
 ## 2026-12-13 — Local disk cache
 
 **A fresh reader ran tests without compiling.** On a three-crate fixture, the reader didn't need the intermediate libraries at all. On a larger workspace, the reader reproduced the same failures as an uncached Cargo run. Neither experiment measured remote caching or remote execution.
