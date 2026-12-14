@@ -55,3 +55,6 @@ jobs:
           set -o pipefail
           cargo test --locked --offline --test checkout checkout_dirty_retained_and_fallback -- --exact --ignored | tee "$RUNNER_TEMP/checkout-result"
           grep -Fq 'test result: ok. 1 passed;' "$RUNNER_TEMP/checkout-result"
+      - name: Check native wrapper admission
+        if: runner.arch == 'ARM64' && matrix.toolchain == 'pinned'
+        run: cargo test --locked --offline --features native-wrapper --bin kiri-rustc-wrapper
