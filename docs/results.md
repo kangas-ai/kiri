@@ -17,6 +17,20 @@ Each edit started with its own checkout and parent-primed target. Kiri used `loc
 
 All 603 named outcomes matched plain Cargo. Only `feature::f1404_nothing_searched_warning` failed in the deliberate red case. The observed `rg` output matched in every arm. **Kiri added 0.4–0.7 s on edits and removed no compilations relative to retained Cargo.** The initial unedited builds took 14.5 s for Kiri and 13.4 s for Cargo (64 compiler calls each).
 
+### Serde: does a proc-macro edit invalidate its consumers?
+
+On Serde `0233d417` and Kiri `4e59f958`, Linux ARM64, Rust 1.100.1, the three arms used the same generated lockfile. Each edit had its own parent-primed target; the clean arm started empty. One run per cell, 2026-12-14. Times include fresh tests; parent priming (6.8–7.5 s) is separate.
+
+| Edit | Kiri Cargo-owned | Retained Cargo | Clean Cargo | Compiler calls: Kiri / retained / clean |
+|---|---:|---:|---:|---:|
+| Change field `a` to serialize as `a_v2` in the derive | 3.2 s | 3.6 s | 7.5 s | 23 / 23 / 57 |
+| Add a test expecting a new field name, without changing the derive | 0.4 s | 0.2 s | 7.2 s | 1 / 1 / 58 |
+| Update the derive to satisfy that test | 3.1 s | 2.8 s | 7.2 s | 24 / 24 / 58 |
+
+All three arms failed the same two existing cases on the first edit and the same new case on the second. Default Cargo fail-fast stopped those runs early. After the fix, all three reported 405 passed and one ignored. Kiri rebuilt the same units as retained Cargo: evidence of correct local Cargo freshness, not shared-cache acceleration.
+
+**Native-code coverage limit:** On unmodified BLAKE3 `3d2992d47ca4`, the same Kiri pin refused the root Cargo configuration (a WASI target runner). No Kiri timing is reported. Plain Cargo on ARM64 demonstrably linked the NEON C implementation; changing its rotation function produced the same five failures in clean and retained builds. Removing the config to obtain a Kiri timing would measure a different checkout.
+
 ### NativeLink: a fresh target with only the parent cached
 
 After a comment was appended to `src/bin/nativelink.rs`, the workspace’s final cache key missed. The compile-capable client spent **209.0 s building and publishing**, with 717 compiler calls and no intermediate reuse. Time through the fresh nextest verdict was **253.4 s**; all 2,042 cases passed, with 11 skipped. The parent seed cost 211.9 s separately. One observation, 2026-12-14. This is the workload to repeat when judging cross-revision improvements.
