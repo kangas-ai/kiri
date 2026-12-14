@@ -240,16 +240,19 @@ async fn independent_puts_share_a_window() -> Result<()> {
 async fn bytestream_verifies_completion_before_counting_or_exposing_data() -> Result<()> {
     let bytes = vec![7; SMALL as usize + 1];
     let key = Blob::bytes(&bytes);
-    let part = |data: Vec<u8>| Ok(p::Chunk { data });
+    let part = |data: Vec<u8>| p::Chunk { data };
     let tmp = tempfile::tempdir()?;
     for (i, (ok, read)) in [
-        (true, vec![part(vec![]), part(bytes.clone()), part(vec![])]),
-        (false, vec![part(bytes[..17].to_vec())]),
-        (false, vec![part(vec![9; bytes.len()])]),
-        (false, vec![part(vec![7; bytes.len() + 1])]),
+        (
+            true,
+            vec![Ok(part(vec![])), Ok(part(bytes.clone())), Ok(part(vec![]))],
+        ),
+        (false, vec![Ok(part(bytes[..17].to_vec()))]),
+        (false, vec![Ok(part(vec![9; bytes.len()]))]),
+        (false, vec![Ok(part(vec![7; bytes.len() + 1]))]),
         (
             false,
-            vec![part(bytes.clone()), Err(Status::unavailable("lost"))],
+            vec![Ok(part(bytes.clone())), Err(Status::unavailable("lost"))],
         ),
     ]
     .into_iter()

@@ -362,10 +362,10 @@ impl Remote {
         let scratch = tempfile::tempdir_in(tmp)?;
         for part in parts {
             let b = Blob::bytes(&part);
-            if !files.contains_key(&b) {
-                let path = scratch.path().join(&b.hash);
+            if let std::collections::btree_map::Entry::Vacant(entry) = files.entry(b) {
+                let path = scratch.path().join(&entry.key().hash);
                 fs::write(&path, part)?;
-                files.insert(b, path);
+                entry.insert(path);
             }
         }
         self.put(&files).await?;
