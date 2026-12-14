@@ -5,31 +5,51 @@ use crate::{local, policy, Document};
 use anyhow::{ensure, Context, Result};
 use cargo_kiri::Blob;
 use serde::Serialize;
-use std::{collections::BTreeSet, fs::{self, File}, io::Read,
-    os::unix::fs::{MetadataExt, PermissionsExt}, path::{Path, PathBuf}};
+use std::{
+    collections::BTreeSet,
+    fs::{self, File},
+    io::Read,
+    os::unix::fs::{MetadataExt, PermissionsExt},
+    path::{Path, PathBuf},
+};
 
 const SEAL: &str = ".kiri-retained-v1";
 const INVENTORY: &str = "inventory.json";
-pub enum Output { Create(PathBuf), Reuse(PathBuf, String) }
+pub enum Output {
+    Create(PathBuf),
+    Reuse(PathBuf, String),
+}
 
 fn private(dir: &Path) -> Result<()> {
     let m = dir.symlink_metadata()?;
-    ensure!(dir.is_absolute() && dir.canonicalize()? == dir && m.is_dir() &&
-        m.uid() == unsafe { libc::geteuid() } && m.mode() & 0o7777 == 0o700,
-        "retained output needs a private owned canonical 0700 directory");
+    ensure!(
+        dir.is_absolute()
+            && dir.canonicalize()? == dir
+            && m.is_dir()
+            && m.uid() == unsafe { libc::geteuid() }
+            && m.mode() & 0o7777 == 0o700,
+        "retained output needs a private owned canonical 0700 directory"
+    );
     Ok(())
 }
 
 impl Output {
     pub fn check(&self, source: &Path) -> Result<()> {
-        let path = match self { Self::Create(p) | Self::Reuse(p, _) => p };
+        let path = match self {
+            Self::Create(p) | Self::Reuse(p, _) => p,
+        };
         let parent = path.parent().context("missing output parent")?;
         private(parent)?;
-        ensure!(path.file_name().is_some() && !path.starts_with(source) && !source.starts_with(path),
-            "keep retained output outside the source snapshot");
+        ensure!(
+            path.file_name().is_some() && !path.starts_with(source) && !source.starts_with(path),
+            "keep retained output outside the source snapshot"
+        );
         match self {
-            Self::Create(_) => ensure!(path.symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
-                "retain requires a new destination"),
+            Self::Create(_) => ensure!(
+                path.symlink_metadata()
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
+                "retain requires a new destination"
+            ),
             Self::Reuse(_, _) => private(path)?,
         }
         Ok(())
@@ -38,11 +58,21 @@ impl Output {
 
 fn receipt(staged: &Path, dest: &Path, record: &Blob, nonce: &[u8; 32]) -> Result<String> {
     let m = staged.symlink_metadata()?;
-    Ok(Blob::of(&("kiri/retained-output/1", dest, m.dev(), m.ino(), record, nonce))?.hash)
+    Ok(Blob::of(&(
+        "kiri/retained-output/1",
+        dest,
+        m.dev(),
+        m.ino(),
+        record,
+        nonce,
+    ))?
+    .hash)
 }
 
 fn directories(doc: &Document) -> BTreeSet<&Path> {
-    doc.payloads().flat_map(|(name, _)| Path::new(name).ancestors().skip(1)).collect()
+    doc.payloads()
+        .flat_map(|(name, _)| Path::new(name).ancestors().skip(1))
+        .collect()
 }
 
 /// Finish inside the invocation-private export staging tree, before RENAME_NOREPLACE.
@@ -63,8 +93,10 @@ pub fn seal(staged: &Path, dest: &Path, record: &Blob, doc: &Document) -> Result
 fn owned_file(path: &Path, mode: u32) -> Result<File> {
     let file = local::regular(path)?;
     let m = file.metadata()?;
-    ensure!(m.uid() == unsafe { libc::geteuid() } && m.mode() & 0o7777 == mode && m.nlink() == 1,
-        "aliased or foreign retained file");
+    ensure!(
+        m.uid() == unsafe { libc::geteuid() } && m.mode() & 0o7777 == mode && m.nlink() == 1,
+        "aliased or foreign retained file"
+    );
     Ok(file)
 }
 
@@ -80,14 +112,24 @@ pub struct Stats {
 /// Only called on a validated AC hit. Never run code from the caller-visible path.
 /// For builds the verified export itself is the requested result. Tests need a fresh,
 /// read-only sandbox view: clone/copy independently and verify *those* bytes instead.
-pub fn reuse(root: &Path, token: &str, record: &Blob, doc: &Document,
-             test_work: Option<&Path>, epoch: u64, stats: &mut Stats) -> Result<()> {
+pub fn reuse(
+    root: &Path,
+    token: &str,
+    record: &Blob,
+    doc: &Document,
+    test_work: Option<&Path>,
+    epoch: u64,
+    stats: &mut Stats,
+) -> Result<()> {
     private(root)?;
     let mut f = owned_file(&root.join(SEAL), 0o400)?;
     ensure!(f.metadata()?.len() == 32, "invalid retained generation");
     let mut nonce = [0; 32];
     f.read_exact(&mut nonce)?;
-    ensure!(receipt(root, root, record, &nonce)? == token, "wrong retained destination or recipe");
+    ensure!(
+        receipt(root, root, record, &nonce)? == token,
+        "wrong retained destination or recipe"
+    );
     let mut inventory = owned_file(&root.join(INVENTORY), 0o400)?;
     let mut meta_io = local::Io::default();
     let checked = meta_io.transfer(&mut inventory, None, record);
@@ -102,8 +144,12 @@ pub fn reuse(root: &Path, token: &str, record: &Blob, doc: &Document,
         for entry in fs::read_dir(path)? {
             let rel = dir.join(entry?.file_name());
             let name = rel.to_str().context("unexpected retained filename")?;
-            ensure!(dirs.contains(rel.as_path()) || matches!(name, SEAL | INVENTORY) ||
-                (name != crate::META && doc.manifest.outputs.contains_key(name)), "unexpected retained member");
+            ensure!(
+                dirs.contains(rel.as_path())
+                    || matches!(name, SEAL | INVENTORY)
+                    || (name != crate::META && doc.manifest.outputs.contains_key(name)),
+                "unexpected retained member"
+            );
         }
     }
     for (name, blob) in doc.payloads() {
@@ -119,7 +165,12 @@ pub fn reuse(root: &Path, token: &str, record: &Blob, doc: &Document,
         }
         stats.payload_verified_bytes += blob.size;
     }
-    stats.cas_payload_bytes_avoided = doc.payloads().map(|(_, b)| b).collect::<BTreeSet<_>>()
-        .into_iter().map(|b| b.size).sum();
+    stats.cas_payload_bytes_avoided = doc
+        .payloads()
+        .map(|(_, b)| b)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .map(|b| b.size)
+        .sum();
     Ok(())
 }

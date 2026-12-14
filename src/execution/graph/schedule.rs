@@ -12,17 +12,27 @@ const REPAIR_LIMIT: usize = 2;
 #[derive(Debug)]
 pub(super) struct Evicted(pub BTreeSet<Unit>);
 impl std::fmt::Display for Evicted {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("confirmed missing CAS operands") }
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("confirmed missing CAS operands")
+    }
 }
 impl std::error::Error for Evicted {}
 
 #[derive(Serialize)]
 pub(super) struct Record {
-    pub unit: Unit, pub operands: Outputs, pub action: Blob, pub input_root: Blob, pub output: Blob,
+    pub unit: Unit,
+    pub operands: Outputs,
+    pub action: Blob,
+    pub input_root: Blob,
+    pub output: Blob,
     pub resolution: super::super::cache::Evidence,
 }
 #[derive(Default, Serialize)]
-pub(super) struct Report { pub jobs: Vec<Record>, pub peak_in_flight: usize, pub repairs: Vec<BTreeSet<Unit>> }
+pub(super) struct Report {
+    pub jobs: Vec<Record>,
+    pub peak_in_flight: usize,
+    pub repairs: Vec<BTreeSet<Unit>>,
+}
 
 pub(super) trait Worker {
     async fn compile(&self, unit: Unit, deps: Outputs, force: bool) -> Result<Record>;
@@ -47,7 +57,10 @@ pub(super) async fn schedule(worker: &impl Worker) -> Result<Report> {
                 }
             }
             if let Some(lost) = repair.take() {
-                ensure!(report.repairs.len() < REPAIR_LIMIT, "graph eviction budget exhausted");
+                ensure!(
+                    report.repairs.len() < REPAIR_LIMIT,
+                    "graph eviction budget exhausted"
+                );
                 for unit in &lost {
                     ensure!(outputs.remove(unit).is_some(), "missing unknown producer");
                     force.insert(*unit); // Never replay the stale AC result to repair a missing payload.
@@ -56,11 +69,20 @@ pub(super) async fn schedule(worker: &impl Worker) -> Result<Report> {
             }
         }
         while repair.is_none() && active.len() < WIDTH {
-            let next = ALL.into_iter().filter(|n| !outputs.contains_key(n) && !busy.contains(n)
-                && n.closure().iter().all(|d| outputs.contains_key(d)))
+            let next = ALL
+                .into_iter()
+                .filter(|n| {
+                    !outputs.contains_key(n)
+                        && !busy.contains(n)
+                        && n.closure().iter().all(|d| outputs.contains_key(d))
+                })
                 .min_by_key(|n| (Reverse(n.priority()), *n));
             let Some(unit) = next else { break };
-            let deps = unit.closure().into_iter().map(|d| (d, outputs[&d].clone())).collect();
+            let deps = unit
+                .closure()
+                .into_iter()
+                .map(|d| (d, outputs[&d].clone()))
+                .collect();
             let rebuild = force.contains(&unit);
             busy.insert(unit);
             active.push(async move { (unit, worker.compile(unit, deps, rebuild).await) });
@@ -75,7 +97,9 @@ pub(super) async fn schedule(worker: &impl Worker) -> Result<Report> {
                 report.jobs.push(record);
             }
             // Stop admitting jobs, drain other in-flight results (hard failures still abort), then repair.
-            Err(e) => repair.get_or_insert_with(BTreeSet::new).extend(e.downcast::<Evicted>()?.0),
+            Err(e) => repair
+                .get_or_insert_with(BTreeSet::new)
+                .extend(e.downcast::<Evicted>()?.0),
         }
     }
 }

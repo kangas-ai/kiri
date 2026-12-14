@@ -26,13 +26,18 @@ mod tests {
 
     #[test]
     fn explain_preserves_recipe_and_package_selection() {
-        let args = ["kiri", "test", "--package", "fixture", "--lib"].map(String::from).to_vec();
+        let args = ["kiri", "test", "--package", "fixture", "--lib"]
+            .map(String::from)
+            .to_vec();
         let (plain, original) = parse(args.clone()).unwrap();
         let mut with = args;
         with.insert(1, "explain".into());
         let (enabled, request) = parse(with).unwrap();
         assert!(!plain && enabled);
-        assert_eq!(serde_json::to_vec(&original).unwrap(), serde_json::to_vec(&request).unwrap());
+        assert_eq!(
+            serde_json::to_vec(&original).unwrap(),
+            serde_json::to_vec(&request).unwrap()
+        );
         assert!(parse(vec!["explain".into()]).is_err());
     }
 

@@ -125,7 +125,10 @@ pub fn place(
 /// Place an independent inode from the actual descriptor inspected by the caller.
 pub fn copy(f: &mut File, dest: &Path, key: &Blob, verify: bool, io: &mut Io) -> Result<()> {
     let meta = f.metadata()?;
-    ensure!(meta.is_file() && meta.len() == key.size, "wrong materialized size");
+    ensure!(
+        meta.is_file() && meta.len() == key.size,
+        "wrong materialized size"
+    );
     let mut out = OpenOptions::new()
         .create_new(true)
         .read(true)

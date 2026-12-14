@@ -21,38 +21,95 @@ pub(super) fn insert(blobs: &mut BTreeMap<Blob, Vec<u8>>, bytes: Vec<u8>) -> Blo
 }
 
 fn node(name: &str, digest: &Blob) -> w::Node {
-    w::Node { name: name.into(), digest: Some(digest.into()) }
+    w::Node {
+        name: name.into(),
+        digest: Some(digest.into()),
+    }
 }
 
 pub(super) fn fixture(platform: &w::Platform) -> Inputs {
     // No directory walk, environment forwarding, Cargo configuration or untrusted argv.
-    build(platform, BTreeMap::from([("lib.rs", LIB), ("value.rs", VALUE)]))
+    build(
+        platform,
+        BTreeMap::from([("lib.rs", LIB), ("value.rs", VALUE)]),
+    )
 }
 
 fn build(platform: &w::Platform, sources: BTreeMap<&str, &[u8]>) -> Inputs {
     let mut blobs = BTreeMap::new();
-    let files = sources.into_iter().map(|(name, bytes)| {
-        node(name, &insert(&mut blobs, bytes.to_vec()))
-    }).collect();
-    let src = insert(&mut blobs, w::Directory { files, directories: vec![] }.encode_to_vec());
-    let root = insert(&mut blobs, w::Directory { files: vec![], directories: vec![node("src", &src)] }.encode_to_vec());
-    let arguments = ["/opt/rust/bin/rustc", "--sysroot=/opt/rust", "--edition=2021", "--crate-name=kiri_fixture",
-                     "--crate-type=lib", "--target=aarch64-unknown-linux-gnu", "-Cpanic=abort", "-Cdebuginfo=0",
-                     "-Copt-level=1", "-Cmetadata=kiri_fixture_v1", "--emit=obj", "src/lib.rs", "-o", OUTPUT]
-        .into_iter().map(String::from).collect();
+    let files = sources
+        .into_iter()
+        .map(|(name, bytes)| node(name, &insert(&mut blobs, bytes.to_vec())))
+        .collect();
+    let src = insert(
+        &mut blobs,
+        w::Directory {
+            files,
+            directories: vec![],
+        }
+        .encode_to_vec(),
+    );
+    let root = insert(
+        &mut blobs,
+        w::Directory {
+            files: vec![],
+            directories: vec![node("src", &src)],
+        }
+        .encode_to_vec(),
+    );
+    let arguments = [
+        "/opt/rust/bin/rustc",
+        "--sysroot=/opt/rust",
+        "--edition=2021",
+        "--crate-name=kiri_fixture",
+        "--crate-type=lib",
+        "--target=aarch64-unknown-linux-gnu",
+        "-Cpanic=abort",
+        "-Cdebuginfo=0",
+        "-Copt-level=1",
+        "-Cmetadata=kiri_fixture_v1",
+        "--emit=obj",
+        "src/lib.rs",
+        "-o",
+        OUTPUT,
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
     finish(blobs, root, arguments, OUTPUT, platform)
 }
 
-pub(super) fn finish(mut blobs: BTreeMap<Blob, Vec<u8>>, root: Blob, arguments: Vec<String>, output: &str, platform: &w::Platform) -> Inputs {
-    let command = insert(&mut blobs, proto::Command {
-        arguments, output_paths: vec![output.into()],
-    }.encode_to_vec());
-    let action = insert(&mut blobs, w::Action {
-        command_digest: Some((&command).into()), input_root_digest: Some((&root).into()),
-        timeout: Some(w::Duration { seconds: 30 }),
-        platform: Some(platform.clone()),
-    }.encode_to_vec());
-    Inputs { blobs, command, root, action }
+pub(super) fn finish(
+    mut blobs: BTreeMap<Blob, Vec<u8>>,
+    root: Blob,
+    arguments: Vec<String>,
+    output: &str,
+    platform: &w::Platform,
+) -> Inputs {
+    let command = insert(
+        &mut blobs,
+        proto::Command {
+            arguments,
+            output_paths: vec![output.into()],
+        }
+        .encode_to_vec(),
+    );
+    let action = insert(
+        &mut blobs,
+        w::Action {
+            command_digest: Some((&command).into()),
+            input_root_digest: Some((&root).into()),
+            timeout: Some(w::Duration { seconds: 30 }),
+            platform: Some(platform.clone()),
+        }
+        .encode_to_vec(),
+    );
+    Inputs {
+        blobs,
+        command,
+        root,
+        action,
+    }
 }
 
 #[cfg(test)]
@@ -62,7 +119,12 @@ mod tests {
     #[test]
     fn worker_property_is_in_the_exact_action_not_the_command_or_input_tree() {
         let digest = "a".repeat(64);
-        let old = w::Platform { properties: vec![w::Property { name: "container-image".into(), value: "image".into() }] };
+        let old = w::Platform {
+            properties: vec![w::Property {
+                name: "container-image".into(),
+                value: "image".into(),
+            }],
+        };
         let oci = fixture(&w::Platform::oci("image"));
         assert_eq!(oci.action, fixture(&old).action);
         let sdk = w::Platform::sdk(&digest);
@@ -78,14 +140,36 @@ mod tests {
     #[test]
     fn closure_is_canonical_and_resolves_to_rustc_and_only_the_fixture() {
         let plan = fixture(&w::Platform::oci("image-a"));
-        assert_eq!(plan.action, build(&w::Platform::oci("image-a"), BTreeMap::from([("value.rs", VALUE), ("lib.rs", LIB)])).action);
+        assert_eq!(
+            plan.action,
+            build(
+                &w::Platform::oci("image-a"),
+                BTreeMap::from([("value.rs", VALUE), ("lib.rs", LIB)])
+            )
+            .action
+        );
         assert_ne!(plan.action, fixture(&w::Platform::oci("image-b")).action);
-        assert_ne!(plan.root, build(&w::Platform::oci("image-a"), BTreeMap::from([("value.rs", LIB), ("lib.rs", LIB)])).root);
-        for (digest, bytes) in &plan.blobs { assert_eq!(digest, &Blob::bytes(bytes)); }
+        assert_ne!(
+            plan.root,
+            build(
+                &w::Platform::oci("image-a"),
+                BTreeMap::from([("value.rs", LIB), ("lib.rs", LIB)])
+            )
+            .root
+        );
+        for (digest, bytes) in &plan.blobs {
+            assert_eq!(digest, &Blob::bytes(bytes));
+        }
         assert_eq!(plan.blobs.len(), 6);
         let action = w::Action::decode(plan.blobs[&plan.action].as_slice()).unwrap();
-        assert_eq!(proto::Digest::parse(action.input_root_digest).unwrap(), plan.root);
-        assert_eq!(proto::Digest::parse(action.command_digest).unwrap(), plan.command);
+        assert_eq!(
+            proto::Digest::parse(action.input_root_digest).unwrap(),
+            plan.root
+        );
+        assert_eq!(
+            proto::Digest::parse(action.command_digest).unwrap(),
+            plan.command
+        );
         assert_eq!(action.platform.unwrap().properties[0].value, "image-a");
         let cmd = proto::Command::decode(plan.blobs[&plan.command].as_slice()).unwrap();
         assert_eq!(cmd.arguments[0], "/opt/rust/bin/rustc");

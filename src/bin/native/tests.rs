@@ -5,7 +5,11 @@ fn compiler_child_keeps_death_signal_across_exec() -> std::io::Result<()> {
     // Linux stores this setting per thread. Re-entering libtest would inspect
     // a newly spawned test thread, not the thread that survived exec.
     let mut child = std::process::Command::new("/usr/bin/python3");
-    child.args(["-I", "-S", "-c", r#"
+    child.args([
+        "-I",
+        "-S",
+        "-c",
+        r#"
 import ctypes as c
 import signal
 libc = c.CDLL(None, use_errno=True)
@@ -16,10 +20,15 @@ if libc.prctl(PR_GET_PDEATHSIG, c.byref(sig), zero, zero, zero) != 0:
     raise OSError(c.get_errno(), "PR_GET_PDEATHSIG")
 if sig.value != signal.SIGKILL:
     raise SystemExit(f"unexpected parent death signal: {sig.value}")
-"#]);
+"#,
+    ]);
     super::bind_child_lifetime(&mut child);
     let out = child.output()?;
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     Ok(())
 }
 

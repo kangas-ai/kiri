@@ -77,9 +77,10 @@ pub(super) fn identity(dir: &Path, crates: &BTreeMap<String, String>) -> Result<
         for path in expected.files.keys() {
             safe(path)?;
             ensure!(
-                package_cargo_metadata(path) || !path.split('/').any(|p| {
-                    matches!(p, ".git" | ".ssh" | ".gnupg" | ".env" | ".cargo")
-                }),
+                package_cargo_metadata(path)
+                    || !path
+                        .split('/')
+                        .any(|p| { matches!(p, ".git" | ".ssh" | ".gnupg" | ".env" | ".cargo") }),
                 "private/config input in vendor package"
             );
             let mut prefix = path.as_str();

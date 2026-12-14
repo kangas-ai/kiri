@@ -24,11 +24,19 @@ async fn main() -> std::process::ExitCode {
         }
     };
     match result {
-        Ok(receipt) => { println!("{receipt}"); ExitCode::SUCCESS }
+        Ok(receipt) => {
+            println!("{receipt}");
+            ExitCode::SUCCESS
+        }
         Err(err) => {
             // Top-level contexts are fixed phase names; never print remote messages, paths or credentials.
-            let code = err.downcast_ref::<tonic::Status>().map(|s| format!("{:?}", s.code()));
-            eprintln!("{}", serde_json::json!({"outcome":"failed", "phase":err.to_string(), "grpc_code":code}));
+            let code = err
+                .downcast_ref::<tonic::Status>()
+                .map(|s| format!("{:?}", s.code()));
+            eprintln!(
+                "{}",
+                serde_json::json!({"outcome":"failed", "phase":err.to_string(), "grpc_code":code})
+            );
             ExitCode::FAILURE
         }
     }

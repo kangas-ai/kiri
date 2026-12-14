@@ -18,7 +18,8 @@ const TARGET: &str = "aarch64-unknown-linux-gnu";
 const REGISTRY: &str = "registry+https://github.com/rust-lang/crates.io-index";
 
 fn small(path: &Path, limit: u64) -> Result<Vec<u8>> {
-    let mut file = regular(path).with_context(|| format!("need regular file {}", path.display()))?;
+    let mut file =
+        regular(path).with_context(|| format!("need regular file {}", path.display()))?;
     let len = file.metadata()?.len();
     ensure!(len <= limit, "oversize file: {}", path.display());
     let mut data = Vec::new();
@@ -191,7 +192,9 @@ fn discover(root: &Path, location: &str) -> Result<Project> {
     );
     let components: BTreeSet<_> = list(pin, "components")?.into_iter().collect();
     ensure!(
-        components.iter().all(|s| matches!(*s, "clippy" | "rustfmt")),
+        components
+            .iter()
+            .all(|s| matches!(*s, "clippy" | "rustfmt")),
         "unsupported Rust component; review a separate tool supply"
     );
     ensure!(
@@ -230,7 +233,9 @@ fn discover(root: &Path, location: &str) -> Result<Project> {
             }
             .validate()?;
             ensure!(
-                crates.insert(format!("{}-{}", p.name, p.version), sum).is_none(),
+                crates
+                    .insert(format!("{}-{}", p.name, p.version), sum)
+                    .is_none(),
                 "duplicate versioned package directory"
             );
             if p.name.ends_with("-sys")
@@ -285,7 +290,11 @@ fn discover(root: &Path, location: &str) -> Result<Project> {
                 .and_then(Value::as_str)
                 .context("missing local package name")?;
             let mut version = pkg.get("version");
-            if version.and_then(|v| v.get("workspace")).and_then(Value::as_bool) == Some(true) {
+            if version
+                .and_then(|v| v.get("workspace"))
+                .and_then(Value::as_bool)
+                == Some(true)
+            {
                 version = owner
                     .as_ref()
                     .and_then(|(_, ws)| ws.get("package")?.get("version"));
@@ -301,7 +310,9 @@ fn discover(root: &Path, location: &str) -> Result<Project> {
                 "{name}: manifest/locked version mismatch; review owning workspace and lock"
             );
             ensure!(
-                packages.insert(name.to_owned(), relative(root, &d)?).is_none(),
+                packages
+                    .insert(name.to_owned(), relative(root, &d)?)
+                    .is_none(),
                 "duplicate local package name"
             );
             if pkg
@@ -325,17 +336,20 @@ fn discover(root: &Path, location: &str) -> Result<Project> {
             ] {
                 let Some(deps) = t.get(section) else { continue };
                 for (name, spec) in deps.as_table().context("invalid dependency table")? {
-                    let (base, spec) = if spec.get("workspace").and_then(Value::as_bool) == Some(true) {
-                        let (base, ws) = owner.as_ref().context("missing workspace dependency owner")?;
-                        (
-                            *base,
-                            ws.get("dependencies")
-                                .and_then(|deps| deps.get(name))
-                                .context("unresolved inherited dependency")?,
-                        )
-                    } else {
-                        (d.as_path(), spec)
-                    };
+                    let (base, spec) =
+                        if spec.get("workspace").and_then(Value::as_bool) == Some(true) {
+                            let (base, ws) = owner
+                                .as_ref()
+                                .context("missing workspace dependency owner")?;
+                            (
+                                *base,
+                                ws.get("dependencies")
+                                    .and_then(|deps| deps.get(name))
+                                    .context("unresolved inherited dependency")?,
+                            )
+                        } else {
+                            (d.as_path(), spec)
+                        };
                     ensure!(
                         ["git", "registry", "registry-index", "artifact"]
                             .iter()

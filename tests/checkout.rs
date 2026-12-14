@@ -10,16 +10,27 @@ use std::{
 
 fn invoke(root: &Path, cache: &Path, op: &str, code: i32, role: bool) -> Result<String> {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_cargo-kiri"));
-    cmd.current_dir(root).env_clear().args(["kiri", "local"]).arg(cache)
-        .args([op, "--verbose"]).env("KIRI_SENTINEL", "not-for-the-compiler");
+    cmd.current_dir(root)
+        .env_clear()
+        .args(["kiri", "local"])
+        .arg(cache)
+        .args([op, "--verbose"])
+        .env("KIRI_SENTINEL", "not-for-the-compiler");
     for key in ["PATH", "HOME", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN"] {
-        if let Some(value) = std::env::var_os(key) { cmd.env(key, value); }
+        if let Some(value) = std::env::var_os(key) {
+            cmd.env(key, value);
+        }
     }
     cmd.env("CARGO_HOME", root.parent().unwrap().join("empty-home"));
-    if role { cmd.env("KIRI_PROOF_ROLE", "reader"); }
+    if role {
+        cmd.env("KIRI_PROOF_ROLE", "reader");
+    }
     let out = cmd.output()?;
     let log = String::from_utf8_lossy(&out.stderr);
-    ensure!(out.status.code() == Some(code), "unexpected local status: {log}");
+    ensure!(
+        out.status.code() == Some(code),
+        "unexpected local status: {log}"
+    );
     Ok(log.into_owned())
 }
 
@@ -33,13 +44,19 @@ fn checkout_dirty_retained_and_fallback() -> Result<()> {
     fs::create_dir_all(root.join("src"))?;
     fs::create_dir(&cache)?;
     fs::set_permissions(&cache, fs::Permissions::from_mode(0o700))?;
-    fs::write(root.join("Cargo.toml"), "[package]\nname='diskprobe'\nversion='0.1.0'\nedition='2021'\n")?;
-    fs::write(root.join("src/lib.rs"), r#"mod leaf;
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname='diskprobe'\nversion='0.1.0'\nedition='2021'\n",
+    )?;
+    fs::write(
+        root.join("src/lib.rs"),
+        r#"mod leaf;
         #[test] fn check() {
             assert!(std::env::var_os("KIRI_SENTINEL").is_none());
             assert!(std::fs::metadata("fail-now").is_err());
             assert_eq!(leaf::value(), 1);
-        }"#)?;
+        }"#,
+    )?;
     let leaf = root.join("src/leaf.rs");
     let original = "pub fn value() -> u32 { 1 }";
     fs::write(&leaf, original)?;
@@ -50,7 +67,10 @@ fn checkout_dirty_retained_and_fallback() -> Result<()> {
     ensure!(test(0)?.contains("local cold"));
     fs::write(root.join(".env"), "also ignored")?;
     let warm = test(0)?;
-    ensure!(warm.contains("local retained") && warm.contains("Fresh diskprobe"), "{warm}");
+    ensure!(
+        warm.contains("local retained") && warm.contains("Fresh diskprobe"),
+        "{warm}"
+    );
     fs::write(root.join("fail-now"), "")?;
     ensure!(test(101)?.contains("local retained"));
     fs::remove_file(root.join("fail-now"))?;
@@ -64,10 +84,15 @@ fn checkout_dirty_retained_and_fallback() -> Result<()> {
     test(101)?;
     fs::write(&leaf, original)?;
     ensure!(invoke(&root, &cache, "build", 0, false)?.contains("local retained"));
-    ensure!(fs::read_dir(&cache)?.flatten().any(|e| e.path().join("debug/libdiskprobe.rlib").is_file()));
+    ensure!(fs::read_dir(&cache)?
+        .flatten()
+        .any(|e| e.path().join("debug/libdiskprobe.rlib").is_file()));
     fs::write(root.join("build.rs"), "fn main() {}")?;
     ensure!(invoke(&root, &cache, "check", 0, false)?.contains("local uncached"));
-    fs::write(root.join("build.rs"), "compile_error!(\"must execute\"); fn main() {}")?;
+    fs::write(
+        root.join("build.rs"),
+        "compile_error!(\"must execute\"); fn main() {}",
+    )?;
     ensure!(invoke(&root, &cache, "check", 101, false)?.contains("local uncached"));
     let alias = base.join("alias");
     symlink(&cache, &alias)?;
