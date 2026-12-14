@@ -1,6 +1,9 @@
 //! Real Cargo in the pinned runner namespace; never use a host checkout or user config.
 #![cfg(all(target_os = "linux", feature = "native-wrapper"))]
 
+#[path = "common/libtest.rs"]
+mod libtest;
+
 use anyhow::{ensure, Context, Result};
 use cargo_kiri::Blob;
 use serde_json::Value;
@@ -402,6 +405,168 @@ fn clean_target_hit_changed_leaf_miss_fresh_verdict_and_corruption() -> Result<(
         !compile.exists(),
         "unsupported source must exec, not enter capture"
     );
+    Ok(())
+}
+
+// Compare Cargo's structured diagnostics and artifact identities, not its progress
+// output or libtest timings. Read the actual harness named by this invocation.
+#[derive(Debug, PartialEq)]
+struct TestObservation {
+    status: Option<i32>,
+    messages: Vec<Value>,
+    products: BTreeMap<String, (u32, Blob)>,
+}
+
+fn observe_test(
+    t: &Trial,
+    wrapped: bool,
+    value: Option<u32>,
+    fresh: bool,
+) -> Result<TestObservation> {
+    let witness = t.root.path().join("tmp/observed-value");
+    if witness.try_exists()? {
+        fs::remove_file(&witness)?;
+    }
+    let out = t.run("test", wrapped, value == Some(7))?;
+    let messages = std::str::from_utf8(&out.stdout)?
+        .lines()
+        .filter(|s| s.starts_with('{'))
+        .map(serde_json::from_str::<Value>)
+        .collect::<serde_json::Result<Vec<_>>>()?;
+    let mut artifacts = vec![];
+    let mut products = BTreeMap::new();
+    for msg in messages
+        .iter()
+        .filter(|m| m["reason"] == "compiler-artifact")
+    {
+        assert_eq!(msg["fresh"], fresh);
+        let name = msg["target"]["name"].as_str().context("missing target")?;
+        artifacts.push(name);
+        if name == "app" {
+            assert_eq!(msg["profile"]["test"], true);
+            let exe = msg["executable"].as_str().context("missing harness")?;
+            let path = t
+                .root
+                .path()
+                .join("target/debug/deps")
+                .join(std::path::Path::new(exe).strip_prefix("/target/debug/deps")?);
+            let mode = path.metadata()?.permissions().mode();
+            ensure!(mode & 0o111 != 0, "harness not executable");
+            products.insert(exe.to_owned(), (mode, Blob::read(fs::File::open(path)?)?));
+        }
+    }
+    if let Some(v) = value {
+        assert_eq!(artifacts, ["leaf", "app"]);
+        products.extend(t.products()?);
+        assert_eq!(fs::read_to_string(witness)?, v.to_string());
+        assert_eq!(
+            libtest::verdicts(std::str::from_utf8(&out.stdout)?)?,
+            [("value", if v == 7 { "ok" } else { "FAILED" })]
+        );
+        assert_eq!(out.status.code(), Some(if v == 7 { 0 } else { 101 }));
+    } else {
+        assert!(artifacts.is_empty());
+        assert!(libtest::verdicts(std::str::from_utf8(&out.stdout)?)?.is_empty());
+        assert_eq!(out.status.code(), Some(101));
+        assert!(!witness.try_exists()?);
+        ensure!(
+            messages.iter().any(|m| m["reason"] == "compiler-message"
+                && m["target"]["name"] == "leaf"
+                && m["message"]["level"] == "error"
+                && m["message"]["message"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("/tmp/external.rs") && s.contains("No such file"))),
+            "missing include diagnostic"
+        );
+    }
+    Ok(TestObservation {
+        status: out.status.code(),
+        messages,
+        products,
+    })
+}
+
+#[test]
+#[ignore = "requires offline unprivileged Linux ARM64 runner, verified pilot SDK, bubblewrap"]
+fn admitted_hit_then_external_include_bypasses_cache() -> Result<()> {
+    let t = Trial::new()?;
+    let root = t.root.path();
+    let leaf = root.join("src/leaf/src/lib.rs");
+    let external = root.join("tmp/external.rs");
+    fs::write(
+        &leaf,
+        "pub fn value() -> u32 { 7 }\nfn spare() -> u32 { 1 }\n",
+    )?;
+    fs::write(
+        root.join("src/app/src/main.rs"),
+        r#"fn main() {}
+#[test] fn value() {
+    let n = leaf::value();
+    std::fs::write("/tmp/observed-value", n.to_string()).unwrap();
+    assert_eq!(n, 7);
+}
+"#,
+    )?;
+    let hit = root.join("tmp/cache/last-hit");
+    let compile = root.join("tmp/cache/last-compile");
+    let cold = |wrapped, value| {
+        t.clean()?;
+        observe_test(&t, wrapped, value, false)
+    };
+    let plain = cold(false, Some(7))?;
+    assert_eq!(cold(true, Some(7))?, plain);
+    let rows = t.ac()?;
+    let [row] = rows.as_slice() else {
+        anyhow::bail!("expected one admitted row")
+    };
+    let key = row
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(|n| n.strip_prefix("ac-"))
+        .context("invalid row name")?;
+    let row_bytes = fs::read(row)?;
+    assert_eq!(fs::read_to_string(&compile)?, key);
+    assert!(!hit.try_exists()?);
+    fs::remove_file(&compile)?;
+    assert_eq!(cold(true, Some(7))?, plain);
+    assert_eq!(fs::read_to_string(&hit)?, key);
+    assert!(!compile.try_exists()?);
+    fs::remove_file(&hit)?;
+
+    fs::write(
+        &leaf,
+        "pub fn value() -> u32 { include!(\"/tmp/external.rs\") }\nfn spare() -> u32 { 1 }\n",
+    )?;
+    fs::write(&external, "7\n")?;
+    let original = external.metadata()?;
+    for value in [Some(7), Some(8), None] {
+        match value {
+            Some(8) => {
+                fs::write(&external, "8\n")?;
+                fs::File::open(&external)?.set_modified(original.modified()?)?;
+                let m = external.metadata()?;
+                assert_eq!(m.modified()?, original.modified()?);
+                assert_eq!(m.len(), original.len());
+                assert_eq!(m.permissions().mode(), original.permissions().mode());
+            }
+            None => fs::remove_file(&external)?,
+            _ => (),
+        }
+        let reference = cold(false, value)?;
+        let warm_reference = value
+            .map(|_| observe_test(&t, false, value, true))
+            .transpose()?;
+        assert_eq!(cold(true, value)?, reference);
+        if let Some(reference) = warm_reference {
+            assert_eq!(observe_test(&t, true, value, true)?, reference);
+        }
+        assert!(
+            !hit.try_exists()? && !compile.try_exists()?,
+            "include entered cache path: {value:?}"
+        );
+        assert_eq!(t.ac()?, rows);
+        assert_eq!(fs::read(row)?, row_bytes);
+    }
     Ok(())
 }
 

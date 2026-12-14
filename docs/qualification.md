@@ -29,6 +29,14 @@ Cargo reports `#[ignore]` tests but does not execute them by default. Don't coun
 - The `offline-proof` cache experiments and `native-wrapper` gate below use separate runner setups. Provision any privileged mounts or operator-owned policy **beforehand**; run the tests themselves unprivileged. The regular matrix does not enable `native-wrapper`.
 - The `remote-execution` tests exercise client behavior, not a worker. Live [execution](rustc-execution.md) and [shared storage](native-buildbarn.md) require separately authorized services, identities and server evidence.
 
+On an unconfigured, non-root Linux host with the pinned toolchain first on `PATH`, run the same checkout oracle as hosted CI:
+
+```sh
+cargo test --locked --offline --test checkout_oracle checkout_input_mutations_match_clean_cargo -- --exact --ignored
+```
+
+Require one passing test, not zero selected. Each plain Cargo control starts with an empty target. The oracle checks every named verdict and a new execution witness per test. It distinguishes a retained Cargo target across feature/profile switches from Kiri's temporary uncached targets for included text and build-script inputs. It does **not** qualify the native compiler cache; that requires the SDK gate below.
+
 ## Run the local cache experiment
 
 The [integration test](../tests/offline.rs) builds a three-crate workspace, removes the intermediate libraries from the cache and runs the tests again in a fresh process. The second run must pass with one lookup, two object reads and no compilation. Then the test changes a dependency so the assertion must fail. It also checks that Kiri rejects missing or corrupt artifacts.
