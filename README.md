@@ -57,9 +57,13 @@ cargo kiri test --workspace --tests
 
 The writer compiles and publishes the outputs. The reader looks up the requested build, checks the downloaded files and runs the tests on its own machine. This mode uses the source snapshot selected by the runner’s policy, not whatever happens to be in the current directory. The [shared-cache setup guide](docs/native-buildbarn.md) covers the SDK, server permissions and first build.
 
-## What to expect after an edit
+### Workspace mode and unit mode
 
-An exact repeat and a new revision are different jobs. On NativeLink, a fresh reader restored the same revision’s test programs in **9.3 seconds**; running the tests took another **43.9 seconds**. In the same study, changing one application file missed the whole-workspace cache entry. Reusing an unchanged library after its consumer changes is the harder problem Kiri is working on. The [benchmarks](docs/results.md) show both cases, alongside comparisons with retained Cargo.
+By default, Kiri uses **workspace mode**: Cargo builds the targets you ask for, and Kiri caches their outputs together. This works well when another runner needs the same build. In the NativeLink trial, a fresh reader restored the test programs in 9.3 seconds; running the tests took another 43.9 seconds. Changing one application file, however, meant the whole build missed the cache.
+
+**Unit mode** (`--kiri-units`) caches individual compiler outputs. Suppose a test uses two libraries and you edit just one. Kiri can fetch the unchanged library and rebuild the edited one and the test. It learns the compiler commands from Cargo, so the first build does extra work. This mode is experimental and currently limited to [selected native `test --lib` builds](docs/planner.md#where-the-model-stops).
+
+Start with workspace mode for shared CI. See the [benchmarks](docs/results.md) for what happens on repeat builds and after edits.
 
 ## Platform support
 
