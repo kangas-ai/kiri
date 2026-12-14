@@ -3,6 +3,7 @@ resolver = "2"
 
 [package]
 name = "cargo-kiri"
+license = "MIT"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.94"
