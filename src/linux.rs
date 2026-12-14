@@ -12,6 +12,7 @@ mod project_config;
 #[cfg(target_os = "linux")]
 mod publish;
 mod sdk;
+mod test_cache;
 mod units;
 mod vendor;
 mod warm;
@@ -346,6 +347,15 @@ async fn linux_run(start: Instant, argv: &[String], args: &[String]) -> Result<b
     }
     let (explain, mut req) = explain::parse(argv.to_vec())?;
     let policy = Policy::load()?;
+    if req.op == "test" {
+        if let Some(cache) = &policy.test_cache {
+            ensure!(
+                !req.control,
+                "test cache requires isolated harness launch, not Cargo control"
+            );
+            cache.verify(Path::new(policy::SDK))?;
+        }
+    }
     if let Some(output) = &req.warm {
         output.check(&policy.source)?;
     }
@@ -551,9 +561,11 @@ async fn linux_run(start: Instant, argv: &[String], args: &[String]) -> Result<b
     let mut success = true;
     for launch in &doc.meta.launch {
         launched += 1;
-        if !launch.run(&policy, work, &req.filter).await? {
+        if !launch.run(&policy, work, &req).await? {
             success = false;
-            break;
+            if !req.no_fail_fast {
+                break;
+            }
         }
     }
     let (export_io, receipt) = if let Some(warm::Output::Create(dest)) = &req.warm {
