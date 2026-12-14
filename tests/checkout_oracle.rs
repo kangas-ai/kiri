@@ -69,16 +69,12 @@ impl Trial<'_> {
                     cmd.env(k, v);
                 }
             }
+            if !class.starts_with("cargo-owned ") {
+                cmd.arg("--bins");
+            }
             let out = cmd
                 .env("CARGO_HOME", self.root.parent().unwrap().join("cargo-home"))
-                .args([
-                    if class.starts_with("cargo-owned ") {
-                        "--tests"
-                    } else {
-                        "--bins"
-                    },
-                    "--verbose",
-                ])
+                .arg("--verbose")
                 .args(flags)
                 .output()?;
             let stdout = std::str::from_utf8(&out.stdout)?;
@@ -127,7 +123,7 @@ impl Trial<'_> {
                     ensure!(entries()? == before, "bypass persisted state");
                 }
                 if (class == "retained" && flags.is_empty())
-                    || (class == "cargo-owned retained" && flags == ["--workspace"])
+                    || (class == "cargo-owned retained" && flags == ["--workspace", "--tests"])
                 {
                     ensure!(
                         stderr.contains("Fresh input_probe"),
@@ -282,16 +278,30 @@ fn locked_workspace_matches_clean_cargo() -> Result<()> {
     fs::write(root.join("Cargo.lock"), "version=4\n[[package]]\nname='helper'\nversion='0.1.0'\n[[package]]\nname='input_probe'\nversion='0.1.0'\ndependencies=['helper']\n")?;
     let good = [("payload", "ok")];
     let bad = [("payload", "FAILED")];
-    let cold = trial.compare(&["--workspace"], &good, None, "cargo-owned cold")?;
+    let cold = trial.compare(&["--workspace", "--tests"], &good, None, "cargo-owned cold")?;
     let retained = "cargo-owned retained";
     assert_eq!(
-        trial.compare(&["--workspace"], &good, None, retained)?,
+        trial.compare(&["--workspace", "--tests"], &good, None, retained)?,
         cold
     );
-    fs::write(&lib, "pub fn value() -> u32 { 22 }")?;
-    assert_eq!(trial.compare(&[], &bad, None, retained)?, cold);
+    fs::write(
+        &lib,
+        r#"pub fn value() -> u32 { 22 }
+        #[test] fn library_only() { std::fs::write("../runs/library_only", "ran").unwrap(); assert_eq!(value(), 22); }"#,
+    )?;
+    let integration = ["-p", "input_probe", "--test", "cli"];
+    assert_eq!(trial.compare(&integration, &bad, None, retained)?, cold);
+    assert_eq!(
+        trial.compare(
+            &["--package", "helper", "--lib"],
+            &[("library_only", "ok")],
+            None,
+            retained
+        )?,
+        cold
+    );
     fs::write(main, cli.replace("helper::value()", "helper::value() - 21"))?;
-    assert_eq!(trial.compare(&[], &good, None, retained)?, cold);
+    assert_eq!(trial.compare(&integration, &good, None, retained)?, cold);
     for invalid in [
         "[build]\ntarget-dir='elsewhere'",
         "[target.aarch64-unknown-linux-gnu]\nrustflags=[]",

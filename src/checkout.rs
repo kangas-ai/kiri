@@ -280,7 +280,12 @@ async fn identity(root: &Path) -> Result<String> {
 
 // A separate namespace and explicit CLI contract: Cargo, not an inferred
 // closure of script/FFI inputs, decides whether each unit is fresh.
-async fn cargo_owned_id(root: &Path, config: Option<Blob>, flags: &[String]) -> Result<String> {
+async fn cargo_owned_id(
+    root: &Path,
+    config: Option<Blob>,
+    flags: &[String],
+    package: Option<&str>,
+) -> Result<String> {
     const HOST: &str = "aarch64-unknown-linux-gnu";
     let tool = |name: &'static str| async move {
         let output = host_tool(name).arg("-Vv").output().await?;
@@ -352,9 +357,12 @@ async fn cargo_owned_id(root: &Path, config: Option<Blob>, flags: &[String]) -> 
     struct Graph {
         workspace_root: PathBuf,
         packages: Vec<Member>,
+        workspace_members: Vec<String>,
     }
     #[derive(Deserialize)]
     struct Member {
+        id: String,
+        name: String,
         manifest_path: PathBuf,
         source: Option<String>,
     }
@@ -363,6 +371,16 @@ async fn cargo_owned_id(root: &Path, config: Option<Blob>, flags: &[String]) -> 
         graph.workspace_root == root,
         "invoke from the workspace root"
     );
+    if let Some(name) = package {
+        let mut matches = graph.packages.iter().filter(|p| p.name == name);
+        ensure!(
+            matches
+                .next()
+                .is_some_and(|p| graph.workspace_members.contains(&p.id))
+                && matches.next().is_none(),
+            "select an unambiguous workspace package name"
+        );
+    }
     let mut manifests = BTreeMap::new();
     let manifest = root.join("Cargo.toml");
     ensure!(
@@ -402,29 +420,74 @@ async fn cargo_owned_id(root: &Path, config: Option<Blob>, flags: &[String]) -> 
     .hash)
 }
 
+// Keep Cargo's option grammar closed. In particular, package IDs and target
+// globs are not literal names; never pass them through as selectors.
+fn local_options<'a>(owned: bool, op: &str, flags: &'a [String]) -> Result<Option<&'a str>> {
+    ensure!(
+        matches!(op, "build" | "check" | "test"),
+        "unsupported local operation or option"
+    );
+    let mut args = flags.iter();
+    let mut package = None;
+    let mut named_test = None;
+    while let Some(flag) = args.next() {
+        match flag.as_str() {
+            "-p" | "--package" | "--test" if owned => {
+                let value = args.next().context("missing local selector name")?.as_str();
+                ensure!(
+                    value.len() <= 64
+                        && value
+                            .bytes()
+                            .next()
+                            .is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_')
+                        && value
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')),
+                    "expected a literal local selector name"
+                );
+                let slot = if flag == "--test" {
+                    &mut named_test
+                } else {
+                    &mut package
+                };
+                ensure!(slot.replace(value).is_none(), "duplicate local selector");
+            }
+            "--release"
+            | "--workspace"
+            | "--all-targets"
+            | "--lib"
+            | "--bins"
+            | "--tests"
+            | "--all-features"
+            | "--no-default-features"
+            | "--verbose"
+            | "--message-format=json" => (),
+            _ => anyhow::bail!("unsupported local operation or option"),
+        }
+    }
+    ensure!(
+        package.is_none() || !flags.iter().any(|f| f == "--workspace"),
+        "select one package or the workspace"
+    );
+    ensure!(
+        named_test.is_none()
+            || (op == "test"
+                && !flags.iter().any(|f| matches!(
+                    f.as_str(),
+                    "--all-targets" | "--lib" | "--bins" | "--tests"
+                ))),
+        "select a single test target"
+    );
+    Ok(package)
+}
+
 pub async fn run(args: &[String]) -> Result<bool> {
     crate::policy::allow_checkout()?;
     let cargo_owned = args.first().is_some_and(|s| s == "--cargo-owned");
     let [directory, op, flags @ ..] = &args[usize::from(cargo_owned)..] else {
         anyhow::bail!("local /absolute/private/cache build|check|test [flags]");
     };
-    ensure!(
-        matches!(op.as_str(), "build" | "check" | "test")
-            && flags.iter().all(|f| matches!(
-                f.as_str(),
-                "--release"
-                    | "--workspace"
-                    | "--all-targets"
-                    | "--lib"
-                    | "--bins"
-                    | "--tests"
-                    | "--all-features"
-                    | "--no-default-features"
-                    | "--verbose"
-                    | "--message-format=json"
-            )),
-        "unsupported local operation or option"
-    );
+    let package = local_options(cargo_owned, op, flags)?;
     let root = env::current_dir()?.canonicalize()?;
     let cache = Path::new(directory);
     private(cache)?;
@@ -438,7 +501,7 @@ pub async fn run(args: &[String]) -> Result<bool> {
         (
             "cargo-owned-v1",
             "cargo-owned ",
-            Ok(cargo_owned_id(&root, config, flags).await?),
+            Ok(cargo_owned_id(&root, config, flags, package).await?),
         )
     } else {
         ("host-v2", "", identity(&root).await)
@@ -486,4 +549,41 @@ pub async fn run(args: &[String]) -> Result<bool> {
         }
     }
     Ok(status.success())
+}
+
+#[cfg(test)]
+mod selector_tests {
+    use super::*;
+
+    #[test]
+    fn selectors_are_literal_cargo_owned_arguments_only() {
+        let parse = |owned, flags: &[&str]| {
+            let args = flags.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+            local_options(owned, "test", &args).is_ok()
+        };
+        assert!(parse(true, &["-p", "pkg-a", "--test", "suite_2"]));
+        assert!(parse(true, &["--lib", "--package", "pkg-a"]));
+        for flags in [
+            &["-p"][..],
+            &["--test", ""],
+            &["-p", "--release"],
+            &["--package", "a@1"],
+            &["-p", "../a"],
+            &["-p", "pkg*"],
+            &["-p", "a", "--test", "two words"],
+            &["-p", "a", "--test", "--config"],
+            &["--package=a"],
+            &["-pa"],
+            &["-p", "a", "--package", "b"],
+            &["--workspace", "-p", "a"],
+            &["-p", "a", "--test", "one", "--test", "two"],
+            &["-p", "a", "--", "--ignored"],
+            &["--test", "one", "--lib"],
+            &["-p", "a", "--target-dir", "/tmp"],
+        ] {
+            assert!(!parse(true, flags), "{flags:?}");
+        }
+        assert!(!parse(false, &["-p", "a"]));
+        assert!(!parse(false, &["--test", "suite"]));
+    }
 }
