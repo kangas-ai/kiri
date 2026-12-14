@@ -503,6 +503,39 @@ async fn rustc(
     ))
 }
 
+// Unit-specific output contracts supplement (never replace) planner admission.
+// Do not expose even one operand to a later compiler until the entire record passes.
+fn observe_unit(
+    plan: &mut Plan,
+    available: &mut BTreeMap<Need, Blob>,
+    id: &str,
+    record: Option<Manifest>,
+    pair: Option<&Pair>,
+) -> Result<()> {
+    let Some(item) = record else {
+        return plan.observe(id, None);
+    };
+    if let Some(pair) = pair {
+        ensure!(
+            item.outputs == pair.outputs(),
+            "registry result does not match captured pair"
+        );
+    } else {
+        ensure!(
+            item.outputs.len() == 1 && item.outputs.contains_key("artifact"),
+            "unexpected unit results"
+        );
+    }
+    let outputs = item.outputs.clone();
+    plan.observe(id, Some(item))?;
+    available.extend(
+        outputs
+            .into_iter()
+            .map(|(name, blob)| (Need::new(id, &name), blob)),
+    );
+    Ok(())
+}
+
 pub async fn build(
     remote: &Remote,
     p: &Policy,
@@ -616,20 +649,7 @@ pub async fn build(
             .try_collect()
             .await?;
         for (id, record) in items {
-            if let Some(item) = &record {
-                if let Some(pair) = bp.pairs.get(&id) {
-                    pair.check_manifest(item, &plan, &id)?;
-                } else {
-                    ensure!(
-                        item.outputs.len() == 1 && item.outputs.contains_key("artifact"),
-                        "unexpected unit results"
-                    );
-                }
-                for (name, blob) in &item.outputs {
-                    available.insert(Need::new(&id, name), blob.clone());
-                }
-            }
-            plan.observe(&id, record)?;
+            observe_unit(&mut plan, &mut available, &id, record, bp.pairs.get(&id))?;
         }
     }
     for launch in &bp.launches {
@@ -792,7 +812,7 @@ mod tests {
             .into_iter()
             .map(|name| (name.into(), (0o100644, Blob::bytes(b"fixture"))))
             .collect();
-        let plan = graph(&bp, &source)?;
+        let mut plan = graph(&bp, &source)?;
         assert_eq!(plan.operands(consumer), [Need::new(archive, "metadata")]);
         assert_eq!(operand_path(&plan.operands(consumer)[0])?, meta);
         assert_eq!(
@@ -808,20 +828,22 @@ mod tests {
             execution: plan.execution(archive)?.unwrap(),
             outputs: proof.outputs(),
         };
-        proof.check_manifest(&good, &plan, archive)?;
+        plan.observe(app, None)?;
+        let mut available = BTreeMap::new();
+        let mut admit =
+            |item| observe_unit(&mut plan, &mut available, archive, Some(item), Some(proof));
         let mut bad = good.clone();
         bad.outputs.remove("artifact");
-        assert!(proof.check_manifest(&bad, &plan, archive).is_err());
+        assert!(admit(bad.clone()).is_err());
         bad.outputs
             .insert("artifact".into(), good.outputs["metadata"].clone());
         bad.outputs
             .insert("metadata".into(), good.outputs["artifact"].clone());
-        assert!(proof.check_manifest(&bad, &plan, archive).is_err());
-        let mut wrong_execution = good;
+        assert!(admit(bad).is_err());
+        let mut wrong_execution = good.clone();
         wrong_execution.execution = Blob::bytes(b"other execution");
-        assert!(proof
-            .check_manifest(&wrong_execution, &plan, archive)
-            .is_err());
+        assert!(admit(wrong_execution).is_err());
+        admit(good)?;
         let mut missing = bp;
         missing
             .units

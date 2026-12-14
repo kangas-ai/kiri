@@ -75,14 +75,8 @@ struct Document {
 }
 
 impl Document {
-    fn validate(&self, request: &Request, recipe: &Blob, generated_dirs: &[String]) -> Result<()> {
+    fn observe(&self, request: &Request, plan: &mut Plan, generated_dirs: &[String]) -> Result<()> {
         let outputs = &self.manifest.outputs;
-        self.manifest.validate(recipe)?;
-        let empty: Vec<(Need, Blob)> = Vec::new();
-        ensure!(
-            self.manifest.execution == Blob::of(&("kiri/execute/1", recipe, empty))?,
-            "wrong final execution identity"
-        );
         ensure!(
             outputs.get(META) == Some(&Blob::of(&self.meta)?),
             "inventory mismatch"
@@ -114,7 +108,9 @@ impl Document {
                 "test executable mismatch"
             );
         }
-        Ok(())
+        // Check the document-specific contract before admitting the manifest.
+        // Plan owns recipe, execution and named-output validation for all adapters.
+        plan.observe(ACTION, Some(self.manifest.clone()))
     }
     fn payloads(&self) -> impl Iterator<Item = (&String, &Blob)> {
         self.manifest
@@ -402,8 +398,7 @@ async fn run(start: Instant) -> Result<bool> {
     let (doc, record, compiles, probes) = if let Some(ref digest) = hit {
         let doc: Document =
             serde_json::from_slice(&record(&remote, digest, &manifest_file).await?)?;
-        doc.validate(&req, &recipe, &policy.generated_dirs)?;
-        plan.observe(ACTION, Some(doc.manifest.clone()))?;
+        doc.observe(&req, &mut plan, &policy.generated_dirs)?;
         ensure!(plan.ready(1)?.is_empty(), "unexpected work on hit");
         for message in &doc.meta.diagnostics {
             eprint!("{message}");
@@ -466,8 +461,7 @@ async fn run(start: Instant) -> Result<bool> {
         let compiles = built.compiles;
         let probes = built.probes;
         let doc = make_document(work, built, recipe.clone(), execution)?;
-        doc.validate(&req, &recipe, &policy.generated_dirs)?;
-        plan.observe(ACTION, Some(doc.manifest.clone()))?;
+        doc.observe(&req, &mut plan, &policy.generated_dirs)?;
         let mut files: BTreeMap<_, _> = doc
             .payloads()
             .map(|(n, b)| (b.clone(), work.join(n)))
@@ -602,20 +596,16 @@ mod tests {
         )]);
         let mut plan = Plan::new(graph, vec![Need::new(ACTION, META)])?;
         let recipe = plan.recipe(ACTION).clone();
-        plan.observe(ACTION, None)?;
-        let Some(Work::Build(_, execution)) = plan.ready(1)?.pop() else {
-            bail!("missing build")
-        };
+        let execution = plan.execution(ACTION)?.context("expected leaf execution")?;
         let tmp = tempfile::tempdir()?;
         let mut built = Built::default();
         built.cargo_units = 1;
         let mut doc = make_document(tmp.path(), built, recipe.clone(), execution.clone())?;
-        doc.validate(&request, &recipe, &[])?;
         doc.manifest.execution = Blob::bytes(b"different inputs");
-        assert!(doc.validate(&request, &recipe, &[]).is_err());
+        assert!(doc.observe(&request, &mut plan, &[]).is_err());
         doc.manifest.execution = execution;
         doc.meta.diagnostics.push("switched".into());
-        assert!(doc.validate(&request, &recipe, &[]).is_err());
+        assert!(doc.observe(&request, &mut plan, &[]).is_err());
         doc.meta.diagnostics.clear();
         for path in [
             "/absolute",
@@ -626,9 +616,11 @@ mod tests {
             doc.manifest
                 .outputs
                 .insert(path.to_string(), Blob::bytes(b"unexpected"));
-            assert!(doc.validate(&request, &recipe, &[]).is_err());
+            assert!(doc.observe(&request, &mut plan, &[]).is_err());
             doc.manifest.outputs.remove(path);
         }
+        doc.observe(&request, &mut plan, &[])?;
+        assert!(plan.ready(1)?.is_empty());
         Ok(())
     }
 }

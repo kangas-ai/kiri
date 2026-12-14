@@ -73,17 +73,6 @@ impl Pair {
         ])
     }
 
-    pub(super) fn check_manifest(&self, item: &Manifest, plan: &Plan, id: &str) -> Result<()> {
-        // Admitted producers are leaves, so execution is verifiable even on a hit.
-        ensure!(
-            item.recipe == *plan.recipe(id)
-                && Some(&item.execution) == plan.execution(id)?.as_ref()
-                && item.outputs == self.outputs(),
-            "registry result does not match captured pair"
-        );
-        Ok(())
-    }
-
     // Validate BOTH named members before placing either in the local store.
     fn split<'a>(&self, bytes: &'a [u8]) -> Result<(&'a [u8], &'a [u8])> {
         self.validate()?;

@@ -315,7 +315,11 @@ impl Plan {
                     "missing requested output"
                 );
             }
-            if self.misses.contains(name) {
+            // A build consumes this plan's concrete operands. A leaf has none,
+            // so its execution is equally knowable on a lookup. A non-leaf
+            // hit describes the cache producer's run: do not open its pruned
+            // edges or substitute operands observed through another branch.
+            if self.misses.contains(name) || self.operands(name).is_empty() {
                 ensure!(
                     self.execution(name)?.as_ref() == Some(&item.execution),
                     "wrong execution"
