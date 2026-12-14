@@ -29,7 +29,11 @@ fn diamond() -> Graph {
 fn hit(plan: &Plan, name: &str) -> Manifest {
     Manifest {
         recipe: plan.recipe(name).clone(),
-        execution: Blob::bytes(b"exec"),
+        execution: if plan.operands(name).is_empty() {
+            plan.execution(name).unwrap().unwrap()
+        } else {
+            Blob::bytes(b"opaque cached execution")
+        },
         outputs: ["lib", "meta", "tests"]
             .into_iter()
             .map(|p| (p.to_string(), Blob::bytes(p.as_bytes())))
@@ -112,11 +116,62 @@ fn every_diamond_cache_state_has_one_demand_frontier() {
     }
 }
 
+// Use two real Build requests as the producer's records, not a second
+// implementation of the identity hash. Even identical output bytes don't make
+// an old execution valid under a newly advertised recipe.
+#[test]
+fn a_leaf_hit_must_match_the_build_for_this_recipe() -> anyhow::Result<()> {
+    let leaf = |input| {
+        Plan::new(
+            Graph::from([("unit".into(), action(input, &[]))]),
+            vec![Need::new("unit", "artifact")],
+        )
+    };
+    let build = |input| -> anyhow::Result<Manifest> {
+        let mut p = leaf(input)?;
+        p.observe("unit", None)?;
+        let Some(Work::Build(_, execution)) = p.ready(1)?.pop() else {
+            panic!("expected leaf build");
+        };
+        Ok(Manifest {
+            recipe: p.recipe("unit").clone(),
+            execution,
+            outputs: BTreeMap::from([("artifact".into(), Blob::bytes(b"same product"))]),
+        })
+    };
+    let old = build("before")?;
+    let current = build("after")?;
+    assert_ne!(old.recipe, current.recipe);
+    assert_ne!(old.execution, current.execution);
+    let mut reader = leaf("after")?;
+    let stale = Manifest {
+        execution: old.execution,
+        ..current.clone()
+    };
+    assert!(reader.observe("unit", Some(stale)).is_err());
+    assert_eq!(reader.ready(1)?, [Work::Lookup("unit".into())]);
+    assert!(reader.downloads()?.is_empty());
+    reader.observe("unit", Some(current))?;
+    assert!(reader.ready(1)?.is_empty());
+    Ok(())
+}
+
 #[test]
 fn missing_late_operand_rejects_the_miss_without_opening_other_edges() {
-    let mut p = plan();
+    let mut graph = diamond();
+    graph.insert("extra".into(), action("extra", &[]));
+    // The unopened edge comes first: validating while mutating would leak it.
+    graph
+        .get_mut("left")
+        .unwrap()
+        .deps
+        .insert(0, Need::new("extra", "lib"));
+    let mut p = Plan::new(graph, vec![Need::new("suite", "tests")]).unwrap();
     p.observe("suite", None).unwrap();
     let mut common = hit(&p, "common");
+    // Even an as-yet undemanded member must not admit a malformed blob.
+    common.outputs.get_mut("meta").unwrap().hash.clear();
+    assert!(p.observe("common", Some(common.clone())).is_err());
     common.outputs.remove("meta");
     p.observe("common", Some(common)).unwrap();
     let before = p.ready(4).unwrap();
