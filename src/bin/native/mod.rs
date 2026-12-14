@@ -85,12 +85,8 @@ fn bind_child_lifetime(child: &mut Command) {
 /// The sealed fixture's only Cargo launcher. No free-form Cargo arguments or
 /// inherited jobserver; hold the provisioned private target for the whole run.
 pub(super) fn serial_cargo(raw: &[OsString]) -> anyhow::Result<ExitCode> {
-    use anyhow::ensure;
-    use std::{
-        fs,
-        os::{fd::AsRawFd, unix::fs::MetadataExt},
-        path::Path,
-    };
+    use anyhow::{ensure, Context};
+    use std::{fs, os::unix::fs::MetadataExt, path::Path};
     let [op] = raw else {
         anyhow::bail!("expected one operation")
     };
@@ -109,10 +105,7 @@ pub(super) fn serial_cargo(raw: &[OsString]) -> anyhow::Result<ExitCode> {
             && m.mode() & 0o7777 == 0o700,
         "private target required"
     );
-    ensure!(
-        unsafe { libc::flock(lease.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0,
-        "target lease unavailable"
-    );
+    lease.try_lock().context("target lease unavailable")?;
     let mut cargo = Command::new(identity::CARGO);
     cargo
         .env_clear()

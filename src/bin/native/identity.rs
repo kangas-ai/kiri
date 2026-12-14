@@ -94,14 +94,22 @@ pub(super) fn live_jobserver(flags: &str) -> bool {
         if fd < 3 {
             return None;
         }
+        // Probe numbers, not borrowed/owned Rust fds: flags may name no open fd.
         unsafe {
-            let mut s = std::mem::MaybeUninit::uninit();
-            if libc::fcntl(fd, libc::F_GETFD) != 0
-                || libc::fcntl(fd, libc::F_GETFL) & libc::O_ACCMODE != direction
-                || libc::fstat(fd, s.as_mut_ptr()) != 0
-            {
+            if libc::fcntl(fd, libc::F_GETFD) != 0 {
                 return None;
             }
+            let flags = libc::fcntl(fd, libc::F_GETFL);
+            // O_PATH can stat a FIFO and has O_RDONLY's zero access bits,
+            // but cannot read tokens. Neither query consumes a token.
+            if flags < 0 || flags & (libc::O_PATH | libc::O_ACCMODE) != direction {
+                return None;
+            }
+            let mut s = std::mem::MaybeUninit::uninit();
+            if libc::fstat(fd, s.as_mut_ptr()) != 0 {
+                return None;
+            }
+            // Successful fstat initialized this libc::stat.
             let s = s.assume_init();
             (s.st_mode & libc::S_IFMT == libc::S_IFIFO).then_some((s.st_dev, s.st_ino))
         }

@@ -435,7 +435,6 @@ fn install_default_acl(path: &std::path::Path) -> Result<()> {
 #[test]
 #[ignore = "requires offline Linux ARM64 runner, verified pilot SDK, bubblewrap, local POSIX ACLs"]
 fn serial_launcher_lock_job_overrides_and_acl_drift() -> Result<()> {
-    use std::os::fd::AsRawFd;
     let t = Trial::new()?;
     let root = t.root.path();
     fs::write(
@@ -450,10 +449,7 @@ fn serial_launcher_lock_job_overrides_and_acl_drift() -> Result<()> {
     let compile = root.join("tmp/cache/last-compile");
     let target = root.join("target");
     let lease = fs::File::open(&target)?;
-    assert_eq!(
-        unsafe { libc::flock(lease.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
-        0
-    );
+    lease.try_lock()?;
     let denied = t.run("build", true, false)?;
     assert!(String::from_utf8_lossy(&denied.stderr).contains("target lease"));
     assert!(fs::read_dir(&target)?.next().is_none());
