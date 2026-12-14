@@ -37,7 +37,7 @@ fn absent(path: &Path) -> bool {
 
 // Wrappers and build-dir overrides can route host artifacts into other stores. Cargo
 // discovers configuration above the invocation directory as well as in CARGO_HOME.
-fn configuration(root: &Path, cargo_owned: bool) -> Result<Option<Blob>> {
+fn configuration(root: &Path, cargo_owned: bool, target: Option<&str>) -> Result<Option<Blob>> {
     let cargo = cargo_home()?;
     for dir in root
         .ancestors()
@@ -99,13 +99,40 @@ fn configuration(root: &Path, cargo_owned: bool) -> Result<Option<Blob>> {
     let table = text
         .parse::<toml::Table>()
         .map_err(|_| anyhow::anyhow!("unsupported root Cargo config"))?;
-    let valid = table.len() == 1
+    ensure!(
+        valid_config(&table, target),
+        "unsupported root Cargo config"
+    );
+    Ok(Some(Blob::bytes(text.as_bytes())))
+}
+
+// A PATH basename for a trusted preinstalled C driver, never a path, command
+// line or shell. Only the exact selected built-in target may activate it.
+fn linker_driver(name: &str) -> bool {
+    name.len() <= 128
+        && name.split('-').all(|part| {
+            !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        })
+        && matches!(name.rsplit('-').next(), Some("gcc" | "clang"))
+}
+
+fn valid_config(table: &toml::Table, target: Option<&str>) -> bool {
+    table.len() == 1
         && table
             .get("target")
             .and_then(toml::Value::as_table)
             .is_some_and(|targets| {
                 !targets.is_empty()
                     && targets.iter().all(|(selector, options)| {
+                        if let Some(triple) = target {
+                            return selector == triple
+                                && options.as_table().is_some_and(|t| {
+                                    t.len() == 1
+                                        && t.get("linker")
+                                            .and_then(toml::Value::as_str)
+                                            .is_some_and(linker_driver)
+                                });
+                        }
                         matches!(
                             selector.as_str(),
                             r#"cfg(all(target_os = "windows", target_env = "msvc"))"#
@@ -117,9 +144,7 @@ fn configuration(root: &Path, cargo_owned: bool) -> Result<Option<Blob>> {
                                     .is_some_and(|flags| flags.iter().all(toml::Value::is_str))
                         })
                     })
-            });
-    ensure!(valid, "unsupported root Cargo config");
-    Ok(Some(Blob::bytes(text.as_bytes())))
+            })
 }
 
 fn base_tool(name: &str) -> Command {
@@ -287,6 +312,7 @@ async fn cargo_owned_id(
     config: Option<Blob>,
     flags: &[String],
     package: Option<&str>,
+    target: Option<&str>,
 ) -> Result<String> {
     ensure!(
         cfg!(target_arch = "aarch64") && cfg!(any(target_os = "linux", target_os = "macos")),
@@ -329,17 +355,32 @@ async fn cargo_owned_id(
         ensure!(executable(&exe), "expected direct toolchain executables");
         tools.insert(name, Blob::read(fs::File::open(exe)?)?);
     }
+    if let Some(triple) = target {
+        let list = host_tool("rustc")?
+            .args(["--print", "target-list"])
+            .output()
+            .await?;
+        ensure!(
+            list.status.success()
+                && std::str::from_utf8(&list.stdout)?
+                    .lines()
+                    .any(|t| t == triple),
+            "expected a built-in rustc target"
+        );
+    }
     let lock = root.join("Cargo.lock");
     ensure!(regular(&lock), "cargo-owned requires regular Cargo.lock");
     let out = host_tool("cargo")?
-        .args([
-            "metadata",
-            "--locked",
-            "--offline",
-            "--format-version=1",
-            "--filter-platform",
-            HOST,
-        ])
+        .args(["metadata", "--locked", "--offline", "--format-version=1"])
+        // Cross builds can compile host build-dependencies and target dependencies.
+        // Check the whole graph rather than admitting only the native half.
+        .args(
+            target
+                .is_none()
+                .then_some(["--filter-platform", HOST])
+                .into_iter()
+                .flatten(),
+        )
         .args(
             flags
                 .iter()
@@ -399,7 +440,7 @@ async fn cargo_owned_id(
         }
     }
     let (dev, ino) = workspace_id(root)?;
-    Ok(Blob::of(&(
+    let native_id = Blob::of(&(
         "kiri/cargo-owned/1",
         root,
         dev,
@@ -412,12 +453,20 @@ async fn cargo_owned_id(
         cargo,
         rustc,
     ))?
-    .hash)
+    .hash;
+    match target {
+        None => Ok(native_id),
+        Some(triple) => Ok(Blob::of(&("kiri/cargo-owned-cross/1", native_id, triple))?.hash),
+    }
 }
 
 // Keep Cargo's option grammar closed. In particular, package IDs and target
 // globs are not literal names; never pass them through as selectors.
-fn local_options<'a>(owned: bool, op: &str, flags: &'a [String]) -> Result<Option<&'a str>> {
+fn local_options<'a>(
+    owned: bool,
+    op: &str,
+    flags: &'a [String],
+) -> Result<(Option<&'a str>, Option<&'a str>)> {
     ensure!(
         matches!(op, "build" | "check" | "test"),
         "unsupported local operation or option"
@@ -425,8 +474,21 @@ fn local_options<'a>(owned: bool, op: &str, flags: &'a [String]) -> Result<Optio
     let mut args = flags.iter();
     let mut package = None;
     let mut named_test = None;
+    let mut target = None;
     while let Some(flag) = args.next() {
         match flag.as_str() {
+            "--target" if owned && op == "build" => {
+                let triple = args.next().context("missing cross target")?.as_str();
+                ensure!(
+                    triple != HOST
+                        && triple.len() <= 128
+                        && triple.contains('-')
+                        && triple.split('-').all(|part| !part.is_empty()
+                            && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')),
+                    "expected a literal cross target"
+                );
+                ensure!(target.replace(triple).is_none(), "duplicate cross target");
+            }
             "-p" | "--package" | "--test" if owned => {
                 let value = args.next().context("missing local selector name")?.as_str();
                 ensure!(
@@ -473,7 +535,7 @@ fn local_options<'a>(owned: bool, op: &str, flags: &'a [String]) -> Result<Optio
                 ))),
         "select a single test target"
     );
-    Ok(package)
+    Ok((package, target))
 }
 
 pub async fn run(args: &[String]) -> Result<bool> {
@@ -482,7 +544,7 @@ pub async fn run(args: &[String]) -> Result<bool> {
     let [directory, op, flags @ ..] = &args[usize::from(cargo_owned)..] else {
         anyhow::bail!("local /absolute/private/cache build|check|test [flags]");
     };
-    let package = local_options(cargo_owned, op, flags)?;
+    let (package, triple) = local_options(cargo_owned, op, flags)?;
     let root = env::current_dir()?;
     #[cfg(unix)]
     let root = root.canonicalize()?;
@@ -491,7 +553,7 @@ pub async fn run(args: &[String]) -> Result<bool> {
     private(cache)?;
     let cache = normal_path(cache)?;
     separate(&root, &cache)?;
-    let config = configuration(&root, cargo_owned)?;
+    let config = configuration(&root, cargo_owned, triple)?;
     #[cfg(not(target_os = "linux"))]
     {
         ensure!(
@@ -517,7 +579,7 @@ pub async fn run(args: &[String]) -> Result<bool> {
         (
             "cargo-owned-v1",
             "cargo-owned ",
-            Ok(cargo_owned_id(&root, config, flags, package).await?),
+            Ok(cargo_owned_id(&root, config, flags, package, triple).await?),
         )
     } else {
         ("host-v2", "", identity(&root).await)
@@ -581,13 +643,20 @@ mod selector_tests {
         };
         let triple = "x86_64-pc-windows-gnu";
         assert!(parse(true, "build", &["--target", triple]));
-        assert!(parse(true, "build", &["--target", "riscv64gc-unknown-linux-gnu"]));
+        assert!(parse(
+            true,
+            "build",
+            &["--target", "riscv64gc-unknown-linux-gnu"]
+        ));
         assert!(!parse(false, "build", &["--target", triple]));
         assert!(!parse(true, "test", &["--target", triple]));
         assert!(!parse(true, "check", &["--target", triple]));
         for flags in [
-            &["--target"][..], &["--target", "../../escape"], &["--target", "x.json"],
-            &["--target", "--release"], &["--target", triple, "--target", triple],
+            &["--target"][..],
+            &["--target", "../../escape"],
+            &["--target", "x.json"],
+            &["--target", "--release"],
+            &["--target", triple, "--target", triple],
             &["--target", triple, "--target-dir", "/tmp"],
             &["--target", triple, "--config", "build.target-dir='bad'"],
         ] {
@@ -606,13 +675,25 @@ mod selector_tests {
         assert!(valid(triple, driver, Some(triple)));
         assert!(!valid(triple, driver, None));
         assert!(!valid("other-unknown-gnu", driver, Some(triple)));
-        for options in ["runner='true'", "linker='/bin/sh'", "linker='sh'", "linker='gcc -v'",
-            "linker='../gcc'", "linker='a;sh-gcc'", "rustflags=['-o','outside']",
-            "linker='clang'\n[build]\ntarget-dir='outside'", "linker='gcc'\nrunner='true'"] {
+        for options in [
+            "runner='true'",
+            "linker='/bin/sh'",
+            "linker='sh'",
+            "linker='gcc -v'",
+            "linker='../gcc'",
+            "linker='a;sh-gcc'",
+            "rustflags=['-o','outside']",
+            "linker='clang'\n[build]\ntarget-dir='outside'",
+            "linker='gcc'\nrunner='true'",
+        ] {
             assert!(!valid(triple, options, Some(triple)), "{options}");
         }
         // Previously allowed only because this native selector was inactive.
-        assert!(!valid("x86_64-unknown-linux-musl", "rustflags=['--invalid']", Some("x86_64-unknown-linux-musl")));
+        assert!(!valid(
+            "x86_64-unknown-linux-musl",
+            "rustflags=['--invalid']",
+            Some("x86_64-unknown-linux-musl")
+        ));
     }
 
     #[test]

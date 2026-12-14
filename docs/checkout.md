@@ -31,6 +31,18 @@ This is a different contract, never an automatic fallback. `KIRI local cargo-own
 * The only admitted config is an optional regular root `.cargo/config.toml` containing solely `target` tables keyed by `cfg(all(target_os = "windows", target_env = "msvc"))` or `x86_64-unknown-linux-musl`, with string-array `rustflags` only. These exact selectors are inactive for the required native host. Cargo still reads the unchanged file. Unknown selectors/keys, legacy config, ancestor and Cargo-home config are refused. No target, wrapper, linker, runner, source replacement or `[env]` overrides. The normal environment filter still applies; nonempty compiler overrides and `CARGO_*` settings except `CARGO_HOME` and `CARGO_NET_OFFLINE=true` are refused.
 * The separate directory key includes checkout path/device/inode, content of admitted config, workspace/path manifests and lockfile, toolchain bin path, Cargo/rustc version reports and cargo/rustc/rustdoc executable digests. This is **not** a digest of a complete SDK, linker, libraries, script inputs or compiled outputs. Use a stable trusted host installation; discard the private targets after changing native tools/libraries or replacing the checkout. Never copy or share these directories. There is no SDK or RE handoff.
 
+### Trial: build for a different built-in target
+
+On an already admitted Cargo-owned host, first establish that plain Cargo can build the trusted project for the chosen target. Supply the target Rust standard library, C compiler/linker, headers and libraries yourself. Kiri does not install or select them. Keep the direct pinned **host** toolchain bin first on PATH; put the target tools on that same trusted PATH. From the workspace root:
+
+```sh
+cargo kiri local --cargo-owned "$HOME/kiri-private" build --target "$triple"
+```
+
+Only an explicit `build` in this mode takes `--target`, once, as a separate literal name from the pinned rustc's built-in target list. No custom target files. For this invocation the optional root config may contain **only** `[target.<selected-triple>]` with one `linker` string: `gcc`, `clang` or a hyphen-prefixed toolchain name ending in `-gcc` or `-clang` (for example `x86_64-w64-mingw32-gcc`). Use a preinstalled driver basename, not a path or command line. No runner, rustflags, host/linker override or new environment passthrough. In particular, native mode's inactive rustflags exceptions do not apply here.
+
+For this trial the locked offline metadata check includes **all platforms**, so it can reject a project that plain Cargo accepts; the admission check does not omit host build dependencies or target-only packages. The selected triple partitions the private directory in addition to the normal identity. Cargo builds and runs `build.rs` on the host; the script must select target C tools and declare C inputs to Cargo. The target binary is an output, not something Kiri runs. A retained directory is not a cache-hit verdict. Discard it after changing the BYO toolchain or SDK. No shared cache, remote execution, target test execution, SDK distribution or general platform qualification is implied.
+
 ## Reading an uncached reason
 
 For example, add a `build.rs` containing `fn main() {}` to an otherwise eligible dependency-free crate and run `cargo kiri local "$HOME/kiri-private" check`. Expect `KIRI local uncached reason=build-script`: Cargo discovered a build-script target, whose inputs Kiri doesn't try to predict. Even an empty build script selects a fresh target on every invocation. Keep the script if the package needs it; this message explains reuse, not a build failure.
