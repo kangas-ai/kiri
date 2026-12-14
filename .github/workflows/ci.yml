@@ -58,3 +58,6 @@ jobs:
       - name: Check native wrapper admission
         if: runner.arch == 'ARM64' && matrix.toolchain == 'pinned'
         run: cargo test --locked --offline --features native-wrapper --bin kiri-rustc-wrapper
+      - name: Check downstream package install
+        if: runner.arch == 'ARM64' && matrix.toolchain == 'pinned'
+        run: ./scripts/check-release-install.sh
