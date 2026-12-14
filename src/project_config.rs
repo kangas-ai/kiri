@@ -229,7 +229,7 @@ fn anchored(dir: &File) -> PathBuf {
 }
 
 pub fn run(op: &str) -> Result<bool> {
-    crate::policy::allow_checkout()?;
+    crate::checkout::allow_checkout()?;
     let project = env::current_dir()?;
     let root = File::open(".")?;
     owned_dir(&root.metadata()?)?;

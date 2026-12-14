@@ -1,11 +1,11 @@
 // Deliberately not a subcommand of cargo-kiri. No proof build may open a live connection.
-#[cfg(feature = "offline-proof")]
+#[cfg(any(not(target_os = "linux"), feature = "offline-proof"))]
 fn main() -> std::process::ExitCode {
-    eprintln!("remote execution is disabled in offline-proof builds");
+    eprintln!("remote execution requires Linux without offline-proof");
     std::process::ExitCode::FAILURE
 }
 
-#[cfg(not(feature = "offline-proof"))]
+#[cfg(all(target_os = "linux", not(feature = "offline-proof")))]
 #[tokio::main(worker_threads = 2)]
 async fn main() -> std::process::ExitCode {
     use cargo_kiri::execution::{run, run_graph, Trial, Variant};

@@ -4,12 +4,15 @@ set -euo pipefail
 umask 077
 [[ $(uname -sm) == 'Darwin arm64' && $RUNNER_ENVIRONMENT == github-hosted ]]
 bin=$(rustc --print sysroot)/bin
-work=$(mktemp -d "$(cd "$RUNNER_TEMP" && pwd -P)/native kiri.XXXXXX")
+export PATH="$bin:$PATH"
+work=$(mktemp -d "/private/tmp/native kiri.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work"/{archive,cache,home,consumer,crate/src}
 cargo package --locked --offline --no-verify --target-dir "$work/pkg"
-tar -xf "$work/pkg/package/cargo-kiri-0.1.0.crate" -C "$work/archive"
-(cd "$work" && cargo install --locked --offline --path "$work/archive/cargo-kiri-0.1.0" --root "$work/install")
+archives=("$work/pkg/package/"*.crate)
+[[ ${#archives[@]} == 1 ]]
+tar -xf "${archives[0]}" -C "$work/archive"
+(cd "$work" && cargo install --locked --offline --path "$work/archive/$(basename "${archives[0]}" .crate)" --root "$work/install")
 cd "$work/crate"
 run() { env -i HOME="$work/home" CARGO_HOME="$work/consumer" PATH="$bin:$work/install/bin:/usr/bin:/bin" "$@"; }
 printf '%s\n' '[package]' 'name="probe"' 'version="0.1.0"' 'edition="2021"' > Cargo.toml
@@ -60,6 +63,8 @@ reject() {
   run "$@" >"$work/refusal" 2>&1 || status=$?
   [[ $status == 1 ]] && ! grep -q '^KIRI local .*target=' "$work/refusal" || { cat "$work/refusal"; return 1; }
 }
+cp -R "$work/crate" "$work/other workspace"
+(cd "$work/other workspace" && probe 'cargo-owned cold' 0 ok yes)
 mkdir -m 700 inside
 reject cargo kiri local --cargo-owned "$PWD/inside" test
 ln -s "$work/cache" "$work/link"
@@ -67,6 +72,9 @@ reject cargo kiri local "$work/link" test
 chmod 755 "$work/cache"
 reject cargo kiri local "$work/cache" test
 chmod 700 "$work/cache"
+chmod +a "everyone allow list" "$work/cache"
+reject cargo kiri local "$work/cache" test
+chmod -N "$work/cache"
 reject env RUSTC_WRAPPER=/bin/false cargo kiri local --cargo-owned "$work/cache" test
 reject env KIRI_PROOF_ROLE=reader cargo kiri local "$work/cache" test
 mkdir .cargo
