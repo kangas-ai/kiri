@@ -34,4 +34,4 @@ A contributor should be able to follow a cache decision from a small example to 
 
 ## Choose permissive licensing
 
-The goal is permissive licensing so developers can use and improve Kiri across a wide range of projects. No license has been selected yet. This statement of intent does not grant a license.
+Kiri uses the [MIT License](../LICENSE).
