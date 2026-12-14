@@ -63,7 +63,7 @@ By default, Kiri uses **workspace mode**: Cargo builds the targets you ask for, 
 
 **Unit mode** (`--kiri-units`) caches individual compiler outputs. Suppose a test uses two libraries and you edit just one. Kiri can fetch the unchanged library and rebuild the edited one and the test. It learns the compiler commands from Cargo, so the first build does extra work. This mode is experimental and currently limited to [selected native `test --lib` builds](docs/planner.md#where-the-model-stops).
 
-Start with workspace mode for shared CI. See the [benchmarks](docs/results.md) for what happens on repeat builds and after edits.
+Today, unit mode is opt-in. The goal is for Kiri to reuse unchanged crates automatically when a whole-build cache lookup misses. See the [benchmarks](docs/results.md) for what happens on repeat builds and after edits.
 
 ## Platform support
 
