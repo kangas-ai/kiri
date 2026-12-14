@@ -48,12 +48,19 @@ impl Trial<'_> {
             fs::create_dir(&runs)?;
             let mut cmd = if kiri {
                 let mut cmd = Command::new(env!("CARGO_BIN_EXE_cargo-kiri"));
-                cmd.args(["kiri", "local"]).arg(self.cache).arg("test");
+                cmd.args(["kiri", "local"]);
+                if class.starts_with("cargo-owned ") {
+                    cmd.arg("--cargo-owned");
+                }
+                cmd.arg(self.cache).arg("test");
                 cmd
             } else {
                 let mut cmd = Command::new("cargo");
                 cmd.args(["test", "--offline", "--target-dir"])
                     .arg(plain_target.path());
+                if class.starts_with("cargo-owned ") {
+                    cmd.arg("--locked");
+                }
                 cmd
             };
             cmd.current_dir(self.root).env_clear();
@@ -64,7 +71,14 @@ impl Trial<'_> {
             }
             let out = cmd
                 .env("CARGO_HOME", self.root.parent().unwrap().join("cargo-home"))
-                .args(["--bins", "--verbose"])
+                .args([
+                    if class.starts_with("cargo-owned ") {
+                        "--tests"
+                    } else {
+                        "--bins"
+                    },
+                    "--verbose",
+                ])
                 .args(flags)
                 .output()?;
             let stdout = std::str::from_utf8(&out.stdout)?;
@@ -112,7 +126,9 @@ impl Trial<'_> {
                 if class.starts_with("uncached ") {
                     ensure!(entries()? == before, "bypass persisted state");
                 }
-                if class == "retained" && flags.is_empty() {
+                if (class == "retained" && flags.is_empty())
+                    || (class == "cargo-owned retained" && flags == ["--workspace"])
+                {
                     ensure!(
                         stderr.contains("Fresh input_probe"),
                         "not a warm baseline: {stderr}"
@@ -218,5 +234,86 @@ fn checkout_input_mutations_match_clean_cargo() -> Result<()> {
     t.compare(&[], &red, None, bypass)?;
     fs::remove_file(input)?;
     t.compare(&[], &[], Some("generator needs guide.md"), bypass)?;
+    Ok(())
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+#[ignore = "requires pinned native ARM64 GNU Cargo and no runner policy"]
+fn locked_workspace_matches_clean_cargo() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let base = tmp.path().canonicalize()?;
+    let root = base.join("project");
+    let cache = base.join("cache");
+    fs::create_dir_all(root.join("src"))?;
+    fs::create_dir_all(root.join("helper/src"))?;
+    fs::create_dir_all(root.join(".cargo"))?;
+    fs::create_dir(&cache)?;
+    fs::set_permissions(&cache, fs::Permissions::from_mode(0o700))?;
+    fs::write(root.join("Cargo.toml"), "[workspace]\nmembers=['helper']\n[package]\nname='input_probe'\nversion='0.1.0'\nedition='2021'\n[dependencies]\nhelper={path='helper'}\n")?;
+    fs::write(
+        root.join("helper/Cargo.toml"),
+        "[package]\nname='helper'\nversion='0.1.0'\nedition='2021'\n",
+    )?;
+    fs::write(
+        root.join("build.rs"),
+        r#"fn main() { println!("cargo:rerun-if-changed=build.rs"); println!("cargo:rustc-env=PROBE=ready"); }"#,
+    )?;
+    let main = root.join("src/main.rs");
+    let lib = root.join("helper/src/lib.rs");
+    fs::create_dir(root.join("tests"))?;
+    fs::write(
+        root.join("tests/cli.rs"),
+        r#"#[test] fn payload() {
+        let cli = std::process::Command::new(env!("CARGO_BIN_EXE_input_probe")).output().unwrap();
+        std::fs::write("runs/payload", "ran").unwrap();
+        assert!(cli.status.success()); assert_eq!(cli.stdout, b"ready:1\n");
+    }"#,
+    )?;
+    let cli = r#"fn main() { println!("{}:{}", env!("PROBE"), helper::value()); }"#;
+    fs::write(&main, cli)?;
+    fs::write(&lib, "pub fn value() -> u32 { 1 }")?;
+    let config = root.join(".cargo/config.toml");
+    fs::write(&config, "[target.'cfg(all(target_os = \"windows\", target_env = \"msvc\"))']\nrustflags=['--invalid']\n[target.x86_64-unknown-linux-musl]\nrustflags=['--invalid']\n")?;
+    let trial = Trial {
+        root: &root,
+        cache: &cache,
+    };
+    fs::write(root.join("Cargo.lock"), "version=4\n[[package]]\nname='helper'\nversion='0.1.0'\n[[package]]\nname='input_probe'\nversion='0.1.0'\ndependencies=['helper']\n")?;
+    let good = [("payload", "ok")];
+    let bad = [("payload", "FAILED")];
+    let cold = trial.compare(&["--workspace"], &good, None, "cargo-owned cold")?;
+    let retained = "cargo-owned retained";
+    assert_eq!(
+        trial.compare(&["--workspace"], &good, None, retained)?,
+        cold
+    );
+    fs::write(&lib, "pub fn value() -> u32 { 22 }")?;
+    assert_eq!(trial.compare(&[], &bad, None, retained)?, cold);
+    fs::write(main, cli.replace("helper::value()", "helper::value() - 21"))?;
+    assert_eq!(trial.compare(&[], &good, None, retained)?, cold);
+    for invalid in [
+        "[build]\ntarget-dir='elsewhere'",
+        "[target.aarch64-unknown-linux-gnu]\nrustflags=[]",
+        "[target.x86_64-unknown-linux-musl]\nrunner='false'",
+    ] {
+        fs::write(&config, invalid)?;
+        let out = Command::new(env!("CARGO_BIN_EXE_cargo-kiri"))
+            .current_dir(&root)
+            .args(["kiri", "local", "--cargo-owned"])
+            .arg(&cache)
+            .arg("check")
+            .env_clear()
+            .env("HOME", &base)
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .output()?;
+        let log = String::from_utf8(out.stderr)?;
+        ensure!(
+            !out.status.success()
+                && log.contains("unsupported root Cargo config")
+                && !log.contains("KIRI local "),
+            "{log}"
+        );
+    }
     Ok(())
 }
