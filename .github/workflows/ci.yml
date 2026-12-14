@@ -55,6 +55,13 @@ jobs:
           set -o pipefail
           cargo test --locked --offline --test checkout checkout_dirty_retained_and_fallback -- --exact --ignored | tee "$RUNNER_TEMP/checkout-result"
           grep -Fq 'test result: ok. 1 passed;' "$RUNNER_TEMP/checkout-result"
+      - name: Compare retained and bypassed Cargo tests to clean Cargo
+        if: matrix.toolchain == 'pinned'
+        run: |
+          set -o pipefail
+          export PATH="$RUST_BIN:$PATH"
+          cargo test --locked --offline --test checkout_oracle checkout_input_mutations_match_clean_cargo -- --exact --ignored | tee "$RUNNER_TEMP/input-oracle-result"
+          grep -Fq 'test result: ok. 1 passed;' "$RUNNER_TEMP/input-oracle-result"
       - name: Check native wrapper admission
         if: runner.arch == 'ARM64' && matrix.toolchain == 'pinned'
         run: cargo test --locked --offline --features native-wrapper --bin kiri-rustc-wrapper
