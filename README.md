@@ -10,6 +10,8 @@ Kiri’s goal is to reuse Rust compiler work **after the source changes**, even 
 
 **Platform support:** Kiri currently runs on Linux. CI tests the client on ARM64 and x86-64; the verified SDK and remote-execution trials use Linux ARM64. Native macOS and Windows are not yet supported.
 
+**Cross-compilation:** Not yet supported through Kiri. The goal is to use the cross-toolchain you already use with Cargo, not make you configure each host–target pair twice. Building for another platform and running tests there are separate capabilities.
+
 ## Which kind of reuse am I seeing?
 
 | If you're running… | What happens |
