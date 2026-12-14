@@ -8,6 +8,8 @@ Kiri’s goal is to reuse Rust compiler work **after the source changes**, even 
 
 **[Start here: make a test fail without recompiling it](docs/learn.md).** Run a tiny library's test, create one empty file, and run it again. Look for Cargo's `Fresh` next to a failing assertion. This five-minute Linux exercise uses the default client, no cache server or SDK; allow separately for building Kiri itself.
 
+**Platform support:** Kiri currently runs on Linux. CI tests the client on ARM64 and x86-64; the verified SDK and remote-execution trials use Linux ARM64. Native macOS and Windows are not yet supported.
+
 ## Which kind of reuse am I seeing?
 
 | If you're running… | What happens |
