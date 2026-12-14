@@ -69,8 +69,36 @@ def write(p, data):
         out.write('\n')
 
 
+RING_LIBS = {'ring_core_0_17_14_', 'ring_core_0_17_14__test'}
+
+
+def review_roots(r):
+    roots = r['roots']
+    need(isinstance(roots, dict) and set(roots) == {'target', 'host', 'native'}, 'root-schema')
+    dirs = {kind: canonical(path) for kind, path in roots.items()}
+    for kind, path in dirs.items():
+        need(path.is_dir() and all(path != other and path not in other.parents
+             for key, other in dirs.items() if key != kind), 'overlapping-or-invalid-root')
+
+    native = r['native']
+    expected = {str(dirs['native'] / ('lib' + name + '.a')) for name in RING_LIBS}
+    need(isinstance(native, dict) and set(native) == expected, 'native-schema')
+    for key, pin in native.items():
+        p = canonical(key)
+        need(p.is_file(), 'not-regular')
+        with p.open('rb') as f:
+            need(f.read(8) == b'!<arch>\n', 'native-archive-magic')
+        need(digest(p) == pin, 'native-pin')
+
+    need(all(Path(key).parent in (dirs['target'], dirs['host']) for key in r['deps']), 'dep-parent')
+    for kind, path in dirs.items():
+        pins = native if kind == 'native' else r['deps']
+        need(all(str(entry) in pins for entry in path.iterdir()), 'unreviewed-root-entry')
+
+
 def reviewed(r):
-    need(set(r) == {'cwd','compiler','source','source_sha256','sdk_sha256','deps','probes'}, 'review-schema')
+    base = {'cwd','compiler','source','source_sha256','sdk_sha256','deps','probes'}
+    need(set(r) in (base, base | {'roots', 'native'}), 'review-schema')
     need(canonical(r['cwd']).is_dir() and canonical(r['compiler']).is_file(), 'review-path')
     src = canonical(r['source'])
     need(str(src).endswith('/'+SOURCE) and digest(src) == r['source_sha256'], 'source-pin')
@@ -78,6 +106,10 @@ def reviewed(r):
     need(isinstance(r['probes'], list) and all(isinstance(a,list) and all(isinstance(v,str) for v in a) for a in r['probes']), 'probe-schema')
     paths = r['deps']
     need(isinstance(paths, dict) and paths, 'missing-closure')
+    if 'roots' in r:
+        review_roots(r)
+        # A digest alone does not distinguish a proc macro from a native shared library.
+        need(not any(key.endswith('.so') for key in paths), 'untyped-shared-library')
     deps = {}
     for key,pin in paths.items():
         p = canonical(key)
@@ -95,7 +127,7 @@ def options(args, key):
             values.append(args[i+1])
         elif arg.startswith(key+'='):
             values.append(arg[len(key)+1:])
-        elif key == '-L' and arg.startswith('-L'):
+        elif key in ('-L', '-l') and arg.startswith(key):
             values.append(arg[2:])
     return values
 
@@ -113,13 +145,21 @@ def observation(r, args):
     for value in externs:
         name, sep, path = value.partition('=')
         need(sep and re.fullmatch(r'[A-Za-z_]\w*',name,re.ASCII) and path in r['deps'] and path.endswith(('.rlib','.so')), 'unreviewed-extern')
-    for value in options(args,'-L'):
+    record = dict(argv=args,target=TARGET,sdk_sha256=r['sdk_sha256'],source_sha256=r['source_sha256'],deps=deps)
+    searches = options(args, '-L')
+    if 'roots' in r:
+        roots = r['roots']
+        expected = ['dependency='+roots['target'], 'dependency='+roots['host'], 'native='+roots['native']]
+        need(sorted(searches) == sorted(expected), 'unreviewed-search-list')
+        need(all(lib in {'static='+name for name in RING_LIBS} for lib in options(args, '-l')), 'unreviewed-library')
+        return dict(record, roots=roots, native=r['native'], deps=r['deps'])
+    for value in searches:
         kind, sep, directory = value.partition('=')
         need(kind == 'dependency' and sep, 'unreviewed-search-kind')
         directory = canonical(directory)
         need(directory in {Path(p).parent for p in r['deps']} and
              all(str(p) in r['deps'] for p in directory.iterdir()), 'unreviewed-search-path')
-    return dict(argv=args,target=TARGET,sdk_sha256=r['sdk_sha256'],source_sha256=r['source_sha256'],deps=deps)
+    return record
 
 
 def probe(args):

@@ -22,6 +22,44 @@ pub(super) struct Observation {
     target: String,
     source_sha256: String,
     deps: BTreeMap<String, String>,
+    roots: Option<Roots>,
+    native: Option<BTreeMap<String, String>>,
+}
+
+const RING: [&str; 2] = ["ring_core_0_17_14_", "ring_core_0_17_14__test"];
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Roots {
+    target: String,
+    host: String,
+    native: String,
+}
+
+impl Roots {
+    fn validate(&self) -> Result<()> {
+        let paths = [&self.target, &self.host, &self.native];
+        for (i, p) in paths.iter().enumerate() {
+            let rel = p.strip_prefix('/').context("relative reviewed root")?;
+            crate::safe(rel)?;
+            for q in &paths[..i] {
+                ensure!(
+                    !Path::new(p).starts_with(q) && !Path::new(q).starts_with(p),
+                    "overlapping reviewed roots"
+                );
+            }
+        }
+        Ok(())
+    }
+    fn dependency(&self, path: &str) -> Result<&'static str> {
+        if path == self.target {
+            Ok("target-deps")
+        } else if path == self.host {
+            Ok("host-deps")
+        } else {
+            bail!("unreviewed dependency root")
+        }
+    }
 }
 
 fn ident(s: &str) -> bool {
@@ -43,7 +81,61 @@ fn dep_name(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
 }
 
+// Admit the GNU ar member framing used by the Linux SDK, not a linker script,
+// thin archive, nested archive, bitcode or shared object renamed to `.a`.
+// This checks format/architecture, not provenance or native code safety.
+fn static_archive(bytes: &[u8]) -> Result<()> {
+    let mut rest = bytes
+        .strip_prefix(b"!<arch>\n")
+        .context("not a regular archive")?;
+    let mut objects = false;
+    while !rest.is_empty() {
+        let (header, tail) = rest
+            .split_at_checked(60)
+            .context("truncated archive header")?;
+        ensure!(&header[58..] == b"`\n", "bad archive header");
+        let size: usize = std::str::from_utf8(&header[48..58])?.trim_end().parse()?;
+        let (body, next) = tail
+            .split_at_checked(size)
+            .context("truncated archive member")?;
+        rest = if size % 2 == 0 {
+            next
+        } else {
+            next.strip_prefix(b"\n")
+                .context("missing archive padding")?
+        };
+        let name = std::str::from_utf8(&header[..16])?.trim_end();
+        if matches!(name, "/" | "//" | "/SYM64/") {
+            continue;
+        } // index / GNU long names
+        ensure!(
+            body.len() >= 64
+                && body.starts_with(b"\x7fELF\x02\x01\x01")
+                && body[16..20] == [1, 0, 183, 0],
+            "archive member is not Linux AArch64 ET_REL"
+        );
+        objects = true;
+    }
+    ensure!(objects, "archive has no objects");
+    Ok(())
+}
+
 impl Observation {
+    fn dep_location<'a>(&self, path: &'a str) -> Result<(&'static str, &'a str)> {
+        if let Some(roots) = &self.roots {
+            let (parent, name) = path
+                .rsplit_once('/')
+                .context("expected rooted dependency")?;
+            ensure!(
+                !name.ends_with(".so"),
+                "unsupported shared library in rooted observation"
+            );
+            Ok((roots.dependency(parent)?, name))
+        } else {
+            Ok(("deps", path))
+        }
+    }
+
     pub(super) fn arguments(&self, sdk: &str) -> Result<Vec<String>> {
         ensure!(
             self.target == TARGET && self.sdk_sha256 == sdk,
@@ -55,8 +147,28 @@ impl Observation {
             (1..=512).contains(&self.deps.len()),
             "invalid dependency count"
         );
-        for (name, digest) in &self.deps {
-            ensure!(dep_name(name), "unsupported dependency");
+        match (&self.roots, &self.native) {
+            (None, None) => (),
+            (Some(r), Some(native)) => {
+                r.validate()?;
+                ensure!(native.len() == RING.len(), "unexpected archive count");
+                for name in RING {
+                    hash(
+                        native
+                            .get(&format!("{}/lib{name}.a", r.native))
+                            .context("missing ring archive")?,
+                    )?;
+                }
+            }
+            _ => bail!("incomplete rooted observation"),
+        }
+        let mut basenames = BTreeSet::new();
+        for (path, digest) in &self.deps {
+            let (_, name) = self.dep_location(path)?;
+            ensure!(
+                dep_name(name) && basenames.insert(name),
+                "ambiguous or unsupported dependency"
+            );
             hash(digest)?;
         }
         let mut out = vec!["/opt/rust/bin/rustc".into(), "--sysroot=/opt/rust".into()];
@@ -117,24 +229,53 @@ impl Observation {
                         ident(name)
                             && path.is_absolute()
                             && (base.ends_with(".rlib") || base.ends_with(".so"))
-                            && self.deps.contains_key(base)
+                            && self.deps.contains_key(if self.roots.is_some() {
+                                file
+                            } else {
+                                base
+                            })
                             && externs.insert(name),
                         "unreviewed or duplicate extern"
                     );
-                    out.extend([arg.into(), format!("{name}=deps/{base}")]);
+                    let dir = if self.roots.is_some() {
+                        self.dep_location(file)?.0
+                    } else {
+                        "deps"
+                    };
+                    out.extend([arg.into(), format!("{name}={dir}/{base}")]);
                 }
-                "-L" => {
-                    let path = args
-                        .next()
-                        .and_then(|s| s.strip_prefix("dependency="))
-                        .context("non-dependency search path")?;
-                    ensure!(
-                        Path::new(path).is_absolute(),
-                        "expected absolute search directory"
-                    );
-                    if seen.insert("search") {
-                        out.extend([arg.into(), "dependency=deps".into()]);
-                    }
+                a if a.starts_with("-L") => {
+                    let value = if a == "-L" {
+                        args.next().context("missing search root")?
+                    } else {
+                        &a[2..]
+                    };
+                    let (kind, path) = value.split_once('=').context("untyped search root")?;
+                    let dir = match (&self.roots, kind) {
+                        (Some(r), "dependency") => r.dependency(path)?,
+                        (Some(r), "native") if path == r.native => "ring-native",
+                        (None, "dependency") if Path::new(path).is_absolute() => "deps",
+                        _ => bail!("unreviewed search root"),
+                    };
+                    ensure!(seen.insert(dir), "repeated search root");
+                    out.extend(["-L".into(), format!("{kind}={dir}")]);
+                }
+                a if a.starts_with("-l") && self.roots.is_some() => {
+                    let v = if a == "-l" {
+                        args.next().context("missing library")?
+                    } else {
+                        &a[2..]
+                    };
+                    let lib = v
+                        .strip_prefix("static=")
+                        .context("nonstatic library request")?;
+                    let known = RING
+                        .iter()
+                        .copied()
+                        .find(|n| *n == lib)
+                        .context("unreviewed library request")?;
+                    ensure!(seen.insert(known), "duplicate library request");
+                    out.extend(["-l".into(), v.into()]);
                 }
                 "--cfg" | "--check-cfg" => {
                     let val = args.next().context("missing cfg")?;
@@ -194,9 +335,16 @@ impl Observation {
             }
         }
         ensure!(
-            ["src", "test", "name", "target", "edition", "emit", "dir", "search"]
+            ["src", "test", "name", "target", "edition", "emit", "dir"]
                 .iter()
                 .all(|k| seen.contains(k))
+                && (if self.roots.is_some() {
+                    ["target-deps", "host-deps", "ring-native"]
+                        .iter()
+                        .all(|k| seen.contains(k))
+                } else {
+                    seen.contains("deps")
+                })
                 && externs.contains("nativelink_error"),
             "incomplete Cargo test action"
         );
@@ -213,33 +361,51 @@ impl Observation {
         let args = self.arguments(sdk)?;
         let mut blobs = BTreeMap::new();
         let mut total = 0usize;
-        let mut file = |name: &str, digest: &str| -> Result<wire::Node> {
+        let mut file = |name: &str, digest: &str, archive: bool| -> Result<wire::Node> {
             let bytes = load(digest)?;
             total += bytes.len();
             ensure!(total <= MAX_BYTES && !bytes.is_empty(), "input budget");
+            if archive {
+                static_archive(&bytes)?;
+            }
             let b = action::insert(&mut blobs, bytes);
             ensure!(b.hash == digest, "reviewed input digest mismatch");
             Ok(node(name, &b))
         };
-        let source = file("error_tests.rs", &self.source_sha256)?;
-        let deps = self
-            .deps
-            .iter()
-            .map(|(n, d)| file(n, d))
-            .collect::<Result<Vec<_>>>()?;
+        let source = file("error_tests.rs", &self.source_sha256, false)?;
+        let mut groups = BTreeMap::<&str, Vec<wire::Node>>::new();
+        if self.roots.is_some() {
+            groups.entry("target-deps").or_default();
+            groups.entry("host-deps").or_default();
+        }
+        for (key, pin) in &self.deps {
+            let (dir, name) = self.dep_location(key)?;
+            groups.entry(dir).or_default().push(file(name, pin, false)?);
+        }
+        if let Some(native) = &self.native {
+            for (path, pin) in native {
+                let (_, name) = path.rsplit_once('/').context("invalid archive path")?;
+                groups
+                    .entry("ring-native")
+                    .or_default()
+                    .push(file(name, pin, true)?);
+            }
+        }
         let mut dir = |files, directories| {
             action::insert(
                 &mut blobs,
                 wire::Directory { files, directories }.encode_to_vec(),
             )
         };
-        let deps = dir(deps, vec![]);
+
         let tests = dir(vec![source], vec![]);
         let package = dir(vec![], vec![node("tests", &tests)]);
-        let root = dir(
-            vec![],
-            vec![node("deps", &deps), node("nativelink-error", &package)],
-        );
+        let mut dirs = vec![node("nativelink-error", &package)];
+        for (key, files) in groups {
+            dirs.push(node(key, &dir(files, vec![])));
+        }
+        dirs.sort_by(|a, b| a.name.cmp(&b.name));
+        let root = dir(vec![], dirs);
         Ok(action::finish(blobs, root, args, OUTPUT, platform))
     }
 }

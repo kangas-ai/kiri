@@ -8,6 +8,8 @@ fn observation() -> Observation {
         target: TARGET.into(),
         sdk_sha256: "1".repeat(64),
         source_sha256: Blob::bytes(b"source").hash,
+        roots: None,
+        native: None,
         deps: BTreeMap::from([(
             "libnativelink_error-1234.rlib".into(),
             Blob::bytes(b"dep").hash,
@@ -76,4 +78,179 @@ fn unsupported_or_mismatched_observations_stop() {
             b"wrong".to_vec()
         ))
         .is_err());
+}
+
+// Synthetic ar framing + ELF identity, not a linkable control object.
+fn archive(tag: &str, elf_type: u8, machine: u8) -> Vec<u8> {
+    let mut object = vec![0u8; 64];
+    object[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+    object[16] = elf_type;
+    object[18] = machine;
+    object.extend(tag.bytes());
+    let mut bytes = format!(
+        "!<arch>\n{:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n",
+        "member.o/",
+        0,
+        0,
+        0,
+        644,
+        object.len()
+    )
+    .into_bytes();
+    bytes.extend(&object);
+    if object.len() % 2 == 1 {
+        bytes.push(b'\n');
+    }
+    bytes
+}
+
+#[test]
+fn archives_must_contain_only_embedded_aarch64_objects() {
+    assert!(static_archive(&archive("", 1, 183)).is_ok());
+    for bad in [
+        archive("", 3, 183),
+        archive("", 1, 62),
+        b"!<thin>\n".to_vec(),
+        b"!<arch>\n".to_vec(),
+        archive("", 1, 183)[..80].to_vec(),
+    ] {
+        assert!(static_archive(&bad).is_err());
+    }
+}
+
+fn ring() -> Observation {
+    let mut o = observation();
+    let direct = o.deps.pop_first().unwrap();
+    o.deps.insert(format!("/build/test/{}", direct.0), direct.1);
+    o.deps.insert(
+        "/build/host/libhost-abcd.rlib".into(),
+        Blob::bytes(b"host").hash,
+    );
+    o.roots = Some(Roots {
+        target: "/build/test".into(),
+        host: "/build/host".into(),
+        native: "/build/ring".into(),
+    });
+    o.native = Some(
+        RING.iter()
+            .map(|name| {
+                (
+                    format!("/build/ring/lib{name}.a"),
+                    Blob::bytes(&archive(name, 1, 183)).hash,
+                )
+            })
+            .collect(),
+    );
+    o.argv.extend(
+        [
+            "-L",
+            "dependency=/build/host",
+            "-L",
+            "native=/build/ring",
+            "-l",
+            "static=ring_core_0_17_14_",
+        ]
+        .map(str::to_owned),
+    );
+    o
+}
+
+#[test]
+fn ring_plan_keeps_search_order_root_types_and_archive_bytes() {
+    let o = ring();
+    let sdk = wire::Platform::sdk(&o.sdk_sha256);
+    let args = o.arguments(&o.sdk_sha256).unwrap();
+    let searches: Vec<_> = args
+        .windows(2)
+        .filter(|v| v[0] == "-L")
+        .map(|v| v[1].as_str())
+        .collect();
+    assert_eq!(
+        searches,
+        [
+            "dependency=target-deps",
+            "dependency=host-deps",
+            "native=ring-native"
+        ]
+    );
+    assert!(args.contains(&"nativelink_error=target-deps/libnativelink_error-1234.rlib".into()));
+    let mut contents = vec![b"source".to_vec(), b"dep".to_vec(), b"host".to_vec()];
+    contents.extend(RING.iter().map(|name| archive(name, 1, 183)));
+    let build = |o: &Observation, files: &[Vec<u8>]| {
+        o.build(&sdk, &o.sdk_sha256, |d| {
+            files
+                .iter()
+                .find(|f| Blob::bytes(f).hash == d)
+                .cloned()
+                .context("missing test input")
+        })
+    };
+    let a = build(&o, &contents).unwrap();
+    let root = wire::Directory::decode(a.blobs[&a.root].as_slice()).unwrap();
+    assert_eq!(
+        root.directories
+            .iter()
+            .map(|d| d.name.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "host-deps",
+            "nativelink-error",
+            "ring-native",
+            "target-deps"
+        ]
+    );
+    let arch = contents.pop().unwrap();
+    assert!(build(&o, &contents).is_err());
+    let mut o = o;
+    for pin in o.native.as_mut().unwrap().values_mut() {
+        if *pin == Blob::bytes(&arch).hash {
+            *pin = Blob::bytes(b"!<thin>\n...").hash;
+        }
+    }
+    contents.push(b"!<thin>\n...".to_vec());
+    assert!(build(&o, &contents).is_err());
+}
+
+#[test]
+fn ring_rejects_ambiguous_roots_missing_archives_and_dynamic_search() {
+    for fix in 0..10 {
+        let mut o = ring();
+        match fix {
+            0 => o.roots.as_mut().unwrap().host = "/build/test".into(),
+            1 => o.roots.as_mut().unwrap().host = "/build/test/host".into(),
+            2 => {
+                o.native.as_mut().unwrap().pop_first();
+            }
+            3 => {
+                o.native
+                    .as_mut()
+                    .unwrap()
+                    .insert("/build/ring/libring.so".into(), "a".repeat(64));
+            }
+            4 => {
+                o.deps.insert(
+                    "/build/host/libnativelink_error-1234.rlib".into(),
+                    "a".repeat(64),
+                );
+            }
+            5 => {
+                o.deps
+                    .insert("/build/test/../host/libwrong.rlib".into(), "a".repeat(64));
+            }
+            6 => {
+                o.argv.push("-ldylib=ring_core_0_17_14_".into());
+            }
+            7 => {
+                o.argv.extend(["-L".into(), "native=/usr/lib".into()]);
+            }
+            8 => {
+                o.roots = None;
+            }
+            _ => {
+                o.deps
+                    .insert("/build/host/libambient.so".into(), "a".repeat(64));
+            }
+        }
+        assert!(o.arguments(&o.sdk_sha256).is_err(), "case {fix}");
+    }
 }

@@ -180,11 +180,12 @@ substitute the graph fixture, synthesize argv, or infer a Bazel label from the f
    settings. In disposable scratch retain the dependency/fingerprint state, making only the
    final test target stale. Use immutable, verified inputs. Establish the exact metadata probes
    your Cargo needs and compiler/cwd from the trusted local build. Write private `REVIEW.json`
-   with exactly `cwd`, `compiler`, `source` (canonical absolute paths), `source_sha256`,
+   with the base fields `cwd`, `compiler`, `source` (canonical absolute paths), `source_sha256`,
    `sdk_sha256`, `deps` (absolute file path to lowercase SHA-256), `probes` (arrays of exact
    metadata-only arguments). Review *every* `-L dependency` entry, including transitives;
    `.d` and `.rmeta` siblings must also be explicitly pinned and approved for upload. Basenames
-   must be unique; a merged `deps/` must resolve identically. Other entries or build steps,
+   must be unique. For a single dependency root use `deps/`; **never flatten host and target**.
+   For the observed ring search shape add both fields described below. Other entries or build steps,
    hidden file/env inputs (`include!`, `env!`, macro reads), unmodeled native libraries or
    unsupported flags are stop conditions. Never edit a live dependency directory to pass.
 4. From the approved NativeLink workspace, with the same explicit Cargo profile/features,
@@ -223,7 +224,8 @@ substitute the graph fixture, synthesize argv, or infer a Bazel label from the f
    raw observed argv to a shell. Unsupported shape is a missing contract, not a local fallback.
 6. In an independent credential-free control sandbox of the *exact* worker SDK/runtime, put
    just the reviewed source at `nativelink-error/tests/error_tests.rs` and each pinned file
-   at `deps/<basename>`, verify hashes, and use that root as cwd. Replay the reviewed plan
+   in its mapped directory (`deps/` for the single-root shape; see below for ring), verify
+   hashes, and use that root as cwd. Replay the reviewed plan
    with an empty environment and no shell interpretation:
 
    ```sh
@@ -255,3 +257,44 @@ substitute the graph fixture, synthesize argv, or infer a Bazel label from the f
    features/dependencies and identical test inventory/outcomes; exclude local fallback and
    cache-only results. If Bazel or Cargo evidence is missing, report that arm unqualified.
    Even with both receipts this is a final compiler-action comparison, **not cold graph parity**.
+
+### Ring 0.17.14: three reviewed roots
+
+Use this extension only for the observed two Rust dependency search paths and **one** ring
+native search path. In the private review, add `roots` with keys `target`, `host`, `native`
+whose values are canonical absolute, pairwise disjoint directories on immutable mounts.
+In `native`, map the canonical absolute path of each of these files directly under the
+native directory to its independently verified lowercase SHA-256:
+
+- `libring_core_0_17_14_.a`
+- `libring_core_0_17_14__test.a`
+
+`deps` still pins every entry directly under each dependency root by **full path**. The
+observer checks all three directories at capture and again at finish; the rooted observation
+retains these absolute keys as private evidence. The RE action contains only `target-deps/`,
+`host-deps/`, `ring-native/` and the package source. Preserve basenames and types; install both
+archive blobs alongside the other digest-addressed inputs. The planner maps each `--extern`
+by exact path and each typed `-L` once, in observed order. It does not inject `-l`: native
+requests may be in rlib metadata. Explicit `-l` requests, if present, must name one of the two
+static libraries. No other `-L`, user linker arguments or environment are forwarded.
+
+For the independent control in step 6 use the same three directories and no others. Record
+ring's locked source/version, build-script output, compiler/archiver/SDK provenance, names,
+SHA-256 and size. Inspect member headers (`ar t` and `readelf -h` in the trusted SDK); only
+self-contained GNU ar archives with little-endian ELF64 AArch64 relocatable objects qualify.
+Compare the successful Cargo build's library resolution with the normalized control using
+an operator-side file-access trace in the sandbox. Prove non-SDK link inputs come only from
+these verified files, including implicit requests from rlib metadata. Bundled members are not
+evidence that an external `.a` was read. The SDK's linker, startup objects and runtime must be
+immutable on the qualified route, with no matching ring fallback installed. Unknown resolution,
+an ambient library, or unstable executable bytes means **no action approval**.
+
+**Stop conditions for this pin:** unlisted siblings (including `.o` files in a ring build
+output directory), duplicate dependency basenames even with identical bytes, thin/non-object
+archives, dynamic or untyped link requests, and *all* `.so` files in rooted observations.
+An actual host proc macro needs a separate contract binding a Cargo `proc-macro` artifact
+record, its bytes, SDK and runtime dependencies; a `.so` filename and hash alone aren't that
+contract. Do not copy a subset of a directory and pretend it was the observed closure. If
+refused, retain the first mismatching role/type and request a reviewed extension; do not
+switch to the single-root schema or modify the observation. No plan, executable, paired
+Bazel result, or cold-graph result has been established by adding this admission shape.

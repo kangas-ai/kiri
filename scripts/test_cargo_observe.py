@@ -71,6 +71,105 @@ class Observer(unittest.TestCase):
                          sdk_sha256='1'*64,source_sha256=self.review['source_sha256'],
                          deps={Path(k).name:v for k,v in self.pins.items()}))
 
+    def v2(self):
+        host, native = self.root/'host', self.root/'native'
+        host.mkdir(); native.mkdir()
+        old = self.deps/'libderive.so'
+        del self.pins[str(old)]
+        old.unlink()
+        new = host/'libhost.rlib'
+        new.write_bytes(b'host'); self.pins[str(new)] = digest(b'host')
+        self.args[-1] = 'host='+str(new)
+        self.args += ['-Ldependency='+str(host), '-L', 'native='+str(native)]
+        self.review['roots'] = dict(target=str(self.deps), host=str(host), native=str(native))
+        archives = self.review['native'] = {}
+        for lib in ('libring_core_0_17_14_.a', 'libring_core_0_17_14__test.a'):
+            path = native/lib
+            path.write_bytes(b'!<arch>\n'); archives[str(path)] = digest(path.read_bytes())
+
+    def assert_bad_review(self):
+        self.reviewfile.write_text(json.dumps(self.review))
+        self.assertNotEqual(self.cli('init', self.state, self.reviewfile).returncode, 0)
+        self.assertFalse(self.state.exists())
+
+    def test_v2_exact_schema(self):
+        self.v2()
+        for i, libs in enumerate(([], ['-l', 'static=ring_core_0_17_14_', '-l', 'static=ring_core_0_17_14__test'])):
+            self.state = self.root/f'state{i}'
+            self.args += libs
+            self.init()
+            self.assertEqual(self.wrap().returncode, 86)
+            self.assertEqual(self.finish().returncode, 0)
+            self.assertEqual(json.loads((self.state/'observation.json').read_bytes()),
+                             dict(argv=self.args, target=TARGET, sdk_sha256='1'*64,
+                                  source_sha256=self.review['source_sha256'], deps=self.pins,
+                                  roots=self.review['roots'], native=self.review['native']))
+
+    def test_v2_partial_or_invalid_roots(self):
+        self.v2()
+        for key in ('roots', 'native'):
+            old = self.review.pop(key); self.assert_bad_review(); self.review[key] = old
+        roots = self.review['roots']; host = roots['host']
+        nested = self.deps/'nested'; nested.mkdir()
+        for bad in (roots['target'], str(nested), host+'/.', 'host'):
+            roots['host'] = bad; self.assert_bad_review()
+        roots['host'] = host; nested.rmdir()
+        alias = self.root/'alias'; alias.symlink_to(host)
+        roots['host'] = str(alias); self.assert_bad_review()
+
+    def test_v2_dep_keys_and_duplicate_names(self):
+        self.v2()
+        src = self.deps/'libdirect.rlib'
+        pin = self.pins.pop(str(src))
+        for bad in (src.name, str(self.deps)+'/./'+src.name, str(self.root/src.name)):
+            self.pins[bad] = pin; self.assert_bad_review(); del self.pins[bad]
+        self.pins[str(src)] = pin
+        duplicate = self.root/'host'/src.name
+        duplicate.write_bytes(src.read_bytes()); self.pins[str(duplicate)] = pin
+        self.assert_bad_review()
+
+    def test_v2_native_pairs_magic_and_pin(self):
+        self.v2()
+        pins = self.review['native']; key, pin = pins.popitem()
+        self.assert_bad_review()
+        other = Path(key).with_name('libother.a'); other.write_bytes(b'!<arch>\n')
+        pins[str(other)] = pin; self.assert_bad_review(); del pins[str(other)]; other.unlink()
+        pins[key] = '0'*64; self.assert_bad_review()
+        for content in (b'!<thin>\n', b'not ar'):
+            Path(key).write_bytes(content); pins[key] = digest(content); self.assert_bad_review()
+        Path(key).unlink(); Path(key).mkdir(); self.assert_bad_review()
+
+    def test_v2_requires_exact_searches_and_link_libraries(self):
+        self.v2()
+        base = self.args[:]; roots = self.review['roots']
+        searches = [['-L', 'dependency='+roots['target']], ['-Ldependency='+roots['host']],
+                    ['-L', 'native='+roots['native']]]
+        cases = []
+        for search in searches:
+            idx = next(i for i in range(len(base)) if base[i:i+len(search)] == search)
+            cases.extend([base[:idx]+base[idx+len(search):], base+search])
+        cases += [base+extra for extra in (['-Lframework='+roots['host']], ['-L', roots['native']],
+                  ['-l', 'static=other'], ['-ldylib=ring_core_0_17_14_'], ['-lring_core_0_17_14_'], ['-l'])]
+        for i, args in enumerate(cases):
+            with self.subTest(case=i):
+                self.state = self.root/f'state{i}'; self.args = args; self.init()
+                self.assertNotEqual(self.wrap().returncode, 86)
+                self.assertNotEqual(self.finish().returncode, 0)
+
+    def test_v2_root_extras_and_shared_libraries(self):
+        self.v2()
+        for kind, directory in self.review['roots'].items():
+            extra = Path(directory)/'libother.so'; extra.touch(); self.assert_bad_review()
+            if kind != 'native':
+                self.pins[str(extra)] = digest(b''); self.assert_bad_review(); del self.pins[str(extra)]
+            extra.unlink()
+
+    def test_v2_finish_rechecks_native_inputs(self):
+        self.v2(); self.init(); self.assertEqual(self.wrap().returncode, 86)
+        Path(next(iter(self.review['native']))).write_bytes(b'!<arch>\nchanged')
+        self.assertNotEqual(self.finish().returncode, 0)
+        self.assertFalse((self.state/'observation.json').exists())
+
     def test_multiple_is_sticky(self):
         self.init(); self.wrap(); self.wrap()
         self.assertNotEqual(self.finish().returncode,0)
