@@ -2,16 +2,32 @@
 
 You can build Kiri and run its regular tests with Cargo. You don't need a cloud account, a cache server or access to private infrastructure.
 
-## Start here
+## Regular CI checks (no SDK or credentials)
 
-From the repository root, using Rust 1.94.0 on Linux ARM64:
+Use a clean checkout of the revision under test on a non-root Linux ARM64 GNU runner with a native C compiler/linker. Provide the complete Rust **1.94.0** toolchain for `aarch64-unknown-linux-gnu`, including rustfmt and Clippy. Use a clean Cargo environment: no compiler wrappers, target runners or lint overrides. The locked crates must already be available in the runner's Cargo home or through a configured offline directory source.
+
+From the checkout root:
 
 ```sh
-cargo test --locked --all-targets
-cargo build --locked --release --bin cargo-kiri
+# Use the actual toolchain directory, not rustup's proxy directory.
+export RUST_BIN=/opt/rust/bin  # adjust to the installed 1.94.0 toolchain
+export PATH="$RUST_BIN:/usr/bin:/bin"
+CARGO_TARGET_DIR=$(mktemp -d)
+export CARGO_TARGET_DIR
+./scripts/check-linux-arm64.sh
 ```
 
-These commands use the checked-in `Cargo.lock` and public crates.io packages. They test Kiri itself. They **don't** run a project through Kiri's sandbox or contact a remote cache.
+The [entrypoint](../scripts/check-linux-arm64.sh) checks formatting without writing. It follows Cargo targets and their modules; the `.rs` files in `src/execution/fixture/` and `src/execution/graph/fixture/` are **byte inputs** to actions, not formatter targets. It then runs Clippy (`-D warnings`) and non-ignored tests with `--locked --offline --all-targets` in **three separate configurations**: default, `remote-execution`, `offline-proof`. Combining the features would disable the live-driver code in the remote-execution build. A missing component, uncached dependency or failing check stops the gate; don't narrow the matrix to get a pass.
+
+Retain the checkout commit, tool versions, exit status and test summaries (including ignored counts). The script neither installs tools nor provisions a runner. Cargo's `--offline` is not a network sandbox: use a credential-free, network-isolated runner. A pass isn't a release build, a live service trial or an SDK proof.
+
+### Tests outside this gate
+
+Cargo reports `#[ignore]` tests but does not execute them by default. Don't count them as passes or enable them all on the regular runner:
+
+- The [checkout test](checkout.md#qualification) needs an unconfigured user account and no Kiri runner policy. The [Cargo invalidation test](learn.md) needs an isolated runner with `RUST_BIN` and a native linker. Neither needs a mounted SDK.
+- The `offline-proof` cache experiments and `native-wrapper` gate below use separate runner setups. Provision any privileged mounts or operator-owned policy **beforehand**; run the tests themselves unprivileged. The regular matrix does not enable `native-wrapper`.
+- The `remote-execution` tests exercise client behavior, not a worker. Live [execution](rustc-execution.md) and [shared storage](native-buildbarn.md) require separately authorized services, identities and server evidence.
 
 ## Run the local cache experiment
 
@@ -22,16 +38,16 @@ The [integration test](../tests/offline.rs) builds a three-crate workspace, remo
 The [sandbox code](../src/policy.rs) currently expects:
 
 - A non-root Linux ARM64 user who can run `/usr/bin/bwrap` (bubblewrap) with unprivileged user namespaces.
-- A read-only SquashFS image mounted at `/opt/gl-hermetic/sdk` with no nested mounts. Inside it, provide Rust under `/opt/rust`, vendored crates under `/opt/vendor`, the system tools and libraries needed to compile and link, and empty `/src`, `/target`, `/tmp`, `/pilot`, `/dev` and `/proc` directories.
+- A read-only SquashFS image mounted at `/opt/gl-hermetic/sdk` with no nested mounts. Inside it, provide Rust under `/opt/rust`, vendored crates under `/opt/vendor`, the system tools and libraries needed to compile and link, and empty `/src`, `/target`, `/tmp`, `/pilot`, `/dev` and `/proc` directories. The vendor fixture requires `itoa` 1.0.19 in the SDK.
 - An independently verified SHA-256 digest for that SDK. Kiri checks the mount layout but doesn't verify that the supplied digest belongs to the mounted image.
 
 With that environment ready, set `KIRI_PROOF_SDK` to the verified digest and run:
 
 ```sh
-cargo test --locked --features offline-proof --test offline -- --ignored --nocapture
+cargo test --locked --offline --features offline-proof --test offline -- --ignored --nocapture
 ```
 
-`offline-proof` uses a local disk cache and synthetic build stamps. It needs no credentials. Cargo itself may still download dependencies unless you've already fetched them and pass `--offline`.
+Require all four ignored tests in `tests/offline.rs` to run and pass. `offline-proof` uses a local disk cache and synthetic build stamps. It needs no credentials.
 
 ## Try a shared cache
 

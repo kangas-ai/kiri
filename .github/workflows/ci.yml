@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    if: github.event.repository.private == false
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04-arm, ubuntu-24.04]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: '1.94.0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Prepare locked dependencies and toolchain
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy
+          cargo fetch --locked
+          echo "RUST_BIN=$(rustc --print sysroot)/bin" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_DIR=$(mktemp -d)" >> "$GITHUB_ENV"
+      - name: Formatting, strict Clippy and tests in three feature modes
+        if: runner.arch == 'ARM64'
+        run: ./scripts/check-linux-arm64.sh
+      - name: x86-64 compatibility
+        if: runner.arch == 'X64'
+        run: cargo test --locked --offline --all-targets

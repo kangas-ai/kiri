@@ -1,5 +1,8 @@
 use cargo_kiri::{Action, Blob, Graph, Manifest, Need, Plan, Work};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+#[path = "common/dag.rs"]
+mod dag;
 
 fn action(name: &str, deps: &[(&str, &str)]) -> Action {
     Action {
@@ -26,6 +29,10 @@ fn diamond() -> Graph {
     ])
 }
 
+fn product(name: &str, output: &str) -> Blob {
+    Blob::bytes(format!("{name}/{output}").as_bytes())
+}
+
 fn hit(plan: &Plan, name: &str) -> Manifest {
     Manifest {
         recipe: plan.recipe(name).clone(),
@@ -36,7 +43,7 @@ fn hit(plan: &Plan, name: &str) -> Manifest {
         },
         outputs: ["lib", "meta", "tests"]
             .into_iter()
-            .map(|p| (p.to_string(), Blob::bytes(p.as_bytes())))
+            .map(|p| (p.to_string(), product(name, p)))
             .collect(),
     }
 }
@@ -50,7 +57,6 @@ fn plan() -> Plan {
 // regardless of wave size or the order in which replies arrive.
 #[test]
 fn every_diamond_cache_state_has_one_demand_frontier() {
-    use std::collections::BTreeSet;
     for mask in 0u8..16 {
         let cached: BTreeSet<_> = ["suite", "left", "right", "common"]
             .into_iter()
@@ -68,50 +74,104 @@ fn every_diamond_cache_state_has_one_demand_frontier() {
                 expected.insert(Need::new("common", "meta"));
             }
         }
-        let actions: BTreeSet<_> = expected.iter().map(|n| n.action.clone()).collect();
-        let builds: BTreeSet<_> = actions
-            .iter()
-            .filter(|n| !cached.contains(n.as_str()))
-            .cloned()
-            .collect();
-        expected.retain(|n| cached.contains(n.action.as_str()));
-        for limit in [1, 2, 4] {
-            for reverse in [false, true] {
-                let mut p = plan();
-                let mut looked_up = BTreeSet::new();
-                let mut built = BTreeSet::new();
-                loop {
-                    let mut wave = p.ready(limit).unwrap();
-                    assert!(wave.len() <= limit);
-                    if wave.is_empty() {
-                        break;
-                    }
-                    if reverse {
-                        wave.reverse();
-                    }
-                    for work in wave {
-                        match work {
-                            Work::Lookup(name) => {
-                                assert!(looked_up.insert(name.clone()));
-                                let item = cached.contains(name.as_str()).then(|| hit(&p, &name));
-                                p.observe(&name, item).unwrap();
-                            }
-                            Work::Build(name, execution) => {
-                                assert!(built.insert(name.clone()));
-                                let mut item = hit(&p, &name);
-                                item.execution = execution;
-                                p.observe(&name, Some(item)).unwrap();
-                            }
-                        }
-                    }
+        check_frontier(plan, &cached, &expected, "diamond");
+    }
+}
+
+fn check_frontier(
+    plan: impl Fn() -> Plan,
+    cached: &BTreeSet<&str>,
+    expected: &BTreeSet<Need>,
+    case: &str,
+) {
+    let actions: BTreeSet<_> = expected.iter().map(|n| n.action.clone()).collect();
+    let builds: BTreeSet<_> = actions
+        .iter()
+        .filter(|n| !cached.contains(n.as_str()))
+        .cloned()
+        .collect();
+    let downloads: BTreeMap<_, _> = expected
+        .iter()
+        .filter(|n| cached.contains(n.action.as_str()))
+        .map(|n| (n.clone(), product(&n.action, &n.output)))
+        .collect();
+    let mut executions = BTreeMap::new();
+    for limit in [1, 2, 4] {
+        for reverse in [false, true] {
+            let case = format!("{case}, hits {cached:?}, limit {limit}, reverse {reverse}");
+            let mut p = plan();
+            let mut looked_up = BTreeSet::new();
+            let mut built = BTreeSet::new();
+            loop {
+                let mut wave = p.ready(limit).unwrap();
+                assert!(wave.len() <= limit, "{case}");
+                if wave.is_empty() {
+                    break;
                 }
-                assert_eq!(looked_up, actions);
-                assert_eq!(built, builds);
-                assert_eq!(
-                    p.downloads().unwrap().into_keys().collect::<BTreeSet<_>>(),
-                    expected
-                );
+                if reverse {
+                    wave.reverse();
+                }
+                for work in wave {
+                    let (name, reply) = match work {
+                        Work::Lookup(name) => {
+                            assert!(
+                                looked_up.insert(name.clone()),
+                                "duplicate lookup {name}: {case}"
+                            );
+                            let reply = cached.contains(name.as_str()).then(|| hit(&p, &name));
+                            (name, reply)
+                        }
+                        Work::Build(name, execution) => {
+                            assert!(built.insert(name.clone()), "duplicate build {name}: {case}");
+                            let first = executions
+                                .entry(name.clone())
+                                .or_insert_with(|| execution.clone());
+                            assert_eq!(
+                                execution, *first,
+                                "order-dependent build key for {name}: {case}"
+                            );
+                            let reply = Manifest {
+                                execution,
+                                ..hit(&p, &name)
+                            };
+                            (name, Some(reply))
+                        }
+                    };
+                    p.observe(&name, reply)
+                        .unwrap_or_else(|e| panic!("{name}: {e}: {case}"));
+                }
             }
+            assert_eq!(looked_up, actions, "{case}");
+            assert_eq!(built, builds, "{case}");
+            assert_eq!(p.downloads().unwrap(), downloads, "{case}");
+        }
+    }
+}
+
+#[test]
+fn multi_root_demand_matches_unblocked_paths() {
+    let roots = [Need::new("app", "tests"), Need::new("left", "meta")];
+    for shape in dag::SHAPES {
+        let graph = dag::graph(shape);
+        let paths: Vec<_> = roots.iter().flat_map(|r| dag::paths(&graph, r)).collect();
+        for hits in dag::MASKS {
+            let cached = dag::NODES
+                .into_iter()
+                .filter(|n| dag::bit(n) & hits != 0)
+                .collect();
+            // A hit at the endpoint still demands its output. Only hits strictly
+            // earlier on the path hide it; one unblocked path suffices.
+            let expected = paths
+                .iter()
+                .filter(|(prefix, _)| prefix & hits == 0)
+                .map(|(_, end)| end.clone())
+                .collect();
+            check_frontier(
+                || Plan::new(dag::graph(shape), roots.to_vec()).unwrap(),
+                &cached,
+                &expected,
+                &format!("shape {shape:06b}"),
+            );
         }
     }
 }
@@ -189,7 +249,7 @@ fn a_final_hit_only_reads_its_requested_output() {
     assert_eq!(requested.len(), 1);
     assert_eq!(
         requested[&Need::new("suite", "tests")],
-        Blob::bytes(b"tests")
+        product("suite", "tests")
     );
     assert!(p.ready(4).unwrap().is_empty());
 }

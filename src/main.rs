@@ -598,8 +598,10 @@ mod tests {
         let recipe = plan.recipe(ACTION).clone();
         let execution = plan.execution(ACTION)?.context("expected leaf execution")?;
         let tmp = tempfile::tempdir()?;
-        let mut built = Built::default();
-        built.cargo_units = 1;
+        let built = Built {
+            cargo_units: 1,
+            ..Built::default()
+        };
         let mut doc = make_document(tmp.path(), built, recipe.clone(), execution.clone())?;
         doc.manifest.execution = Blob::bytes(b"different inputs");
         assert!(doc.observe(&request, &mut plan, &[]).is_err());

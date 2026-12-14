@@ -1,57 +1,77 @@
-# Study one source edit
+# Five-minute exercise: why can Cargo say `Fresh` and still fail a test?
 
-Change `left::value()` from `3` to `6`. The application still checks that `left + right == 7`, and `right` still returns `4`. Which compiler products could you keep? What would happen if you kept the old executable too?
+You'll run one test twice. Between runs you'll change **no Rust code**. The second time Cargo should call the crate `Fresh`, yet the test should fail. This uses Kiri's real `local` command and the marker-file trick from its [checkout test](../tests/checkout.rs). You don't need a cache server, credentials or a mounted SDK.
 
-Run the two tests below from the repository root with Rust 1.94 or later and the locked dependencies already available offline. Neither needs a Kiri server or a mounted SDK. The first uses the planner without a compiler fixture; the second needs an isolated Linux runner with a native Rust toolchain and linker.
+## Before you start
 
-## 1. Predict what the planner will ask for
+Use a normal, non-root Linux account with Rust 1.94.0, Cargo and a native linker. Use an unconfigured environment: `local` refuses Cargo configuration files, compiler overrides and machines configured as Kiri runners. It runs trusted code on your host, not in a sandbox.
+
+From the Kiri repository root, build the default client once. The five minutes are for the exercise, not the toolchain install, dependency fetch or first build. With rustup, in the same shell:
 
 ```sh
-cargo test --locked --offline --test demand trace_a_pruned_diamond -- --exact --nocapture
+export RUSTUP_TOOLCHAIN=1.94.0
+repo=$(pwd -P)
+cargo build --locked --bin cargo-kiri --target-dir "$repo/target"
+kiri="$repo/target/debug/cargo-kiri"
 ```
 
-In [the trace](../tests/demand.rs), `suite` needs two libraries, and both libraries need `common/meta`. There is no direct edge from `suite` to `common`. The test **supplies** the cache replies: `suite` misses and `right` hits. Before reading the `lookup`, `build` and `cached inputs` lines, predict what flipping just the `left` reply does.
+This setup can fetch crates. Add `--offline` to `cargo build` if the locked dependencies are already available. The exercise itself uses no external crates.
 
-- If `left` hits, only `left/lib` and `right/lib` are needed. There should be no lookup for `common`.
-- If `left` misses, building it needs `common/meta` alongside the cached `right/lib` for `suite`. The planner does not request `left/lib` from storage.
+## 1. Give Cargo a test with an answer that can change
 
-This explains how a hit could prune work. Nothing was downloaded. Now put cache availability aside and ask a different question: **which old products are even candidates after an edit?**
+Make a disposable library and a private directory for its build products. The test passes if it cannot find a file named `fail-now`.
+
+```sh
+lab=$(mktemp -d /tmp/kiri-lesson.XXXXXXXX)
+mkdir -m 700 "$lab/targets"
+cargo new --quiet --lib --vcs none "$lab/probe"
+cd "$lab/probe"
+cat > src/lib.rs <<'RS'
+#[test]
+fn no_marker() {
+    assert!(std::fs::metadata("fail-now").is_err());
+}
+RS
+"$kiri" local "$lab/targets" test --lib --verbose
+```
+
+Look for `KIRI local cold`, `Compiling probe` and `test no_marker ... ok`. Kiri picked a new directory; Cargo compiled the test and ran it.
+
+**Predict the next run:** if the executable stays the same but `fail-now` exists, which of those three lines should change?
+
+```sh
+touch fail-now
+"$kiri" local "$lab/targets" test --lib --verbose
+```
+
+Look for `KIRI local retained`, `Fresh probe` and **`test no_marker ... FAILED`**. The nonzero exit is the result you want. Kiri found the same target directory, Cargo decided the compiled program was up to date, and that program saw the new file when it ran. `Fresh` describes the build, not the verdict. Nothing was restored from a Kiri artifact cache.
+
+Remove the file and run the command again: the test should pass. Then return to your checkout and discard just this lesson's files.
+
+```sh
+rm fail-now
+"$kiri" local "$lab/targets" test --lib --verbose
+cd "$repo"
+rm -r -- "$lab"
+```
+
+If you see `local uncached` instead of `local retained`, you're not exercising the retained path. Use the small library above, not Kiri's own workspace; see [local mode's limits](checkout.md#what-gets-reused). You can stop here.
 
 ## 2. Compare the prediction with cold Cargo
 
-On the Linux runner, point `RUST_BIN` at the directory containing the verified native `cargo` and `rustc` binaries (not rustup's proxy directory). For example, if the active toolchain is that toolchain:
+**Optional: what if the source changes?** An application checks that `left + right == 7`. If `left` changes from 3 to 6 and `right` stays 4, should yesterday's executable still pass? Should today's?
+
+On an isolated Linux system, from the repository root with the locked dependencies available, select the verified native Rust toolchain (not a directory of rustup proxies):
 
 ```sh
-export RUST_BIN="$(rustc --print sysroot)/bin"
-cargo test --locked --offline --test cargo_invalidation retention_matches_cold_cargo_products -- --ignored --exact --nocapture
+export RUST_BIN="$(rustc +1.94.0 --print sysroot)/bin"
+cargo +1.94.0 test --locked --offline --test cargo_invalidation retention_matches_cold_cargo_products -- --ignored --exact --nocapture
 ```
 
-Look for **one test executed**; on non-Linux this target has no tests. Start reading [the test](../tests/cargo_invalidation.rs) at `retention_matches_cold_cargo_products`. It creates a temporary workspace and makes the edits for you. The four products are `script` (the generated text, not the build-script executable), `left` and `right` (rlibs), and `app` (the linked executable).
+Look for **one test run**, then the two `edit-left` launches. The old program prints `3:4:present:` and exits 0; the new one prints `6:4:present:` and exits 1. The enclosing test expects both. The [fixture](../tests/cargo_invalidation.rs) predicts that the script's generated text and the `right` library can be kept, then **rebuilds everything** in an empty Cargo target and compares the bytes. Identical products are reuse candidates, not hits. `present:` means the script found an empty file, which is different from finding no file.
 
-For each revision, `Differential::revision` first prints the candidates from `Plan::retained_from`, using the previous producer's read record and the current source snapshot. Only then does `cold_build` start Cargo in an empty target at the same path. It requires `fresh: false` on Cargo's compiler-artifact messages, reads the actual product files and prints their SHA-256, size and relation to the previous run. Identical bytes are evidence for the prediction, **not cache hits**: Cargo produced those bytes again.
-
-Pause before each change and cover the last two columns. These are expectations checked by the test, not a recorded run:
-
-| Revision | Change since previous build | Expected identical products | Expected fresh stdout / exit |
-| --- | --- | --- | --- |
-| `baseline` | First build; no previous record | No comparison | `3:4:missing` / 0 |
-| `cold-repeat` | Nothing, except a fresh target | All four | `3:4:missing` / 0 |
-| `create-empty` | Create zero-byte `app/optional.txt` | `left`, `right` | `3:4:present:` / 0 |
-| `edit-left` | Edit only `left/src/lib.rs`: return `6` | `script`, `right` | `6:4:present:` / 1 |
-| `remove-empty` | Remove `app/optional.txt` | `left`, `right` | `6:4:missing` / 1 |
-
-**Why does creating an empty file matter?** The script records what `fs::read` actually returned. Not found is a witnessed absence; a successful read of zero bytes is present. The script generates `missing` for one and `present:` for the other. The application embeds that text, so both products change even though no Rust source changed. If `cold-repeat` differs, stop there: unstable output bytes would confound this comparison.
-
-**Where is the verdict?** Watch the two `edit-left` launches. After writing the new source, the test deliberately runs the previous executable once. That stale control should print `3:4:present:` and exit **0**. It still has the old `left` linked in. The newly built executable should print `6:4:present:` and exit **1**: ten is not seven. The enclosing test passes only if it sees both outcomes. A successful build, a digest match on a sibling library, or yesterday's passing exit status cannot answer today's assertion.
-
-**Try your own edit.** In the test, change `fixture::left_source(6)` to `fixture::left_source(5)` and rerun the same command. Should the candidate set change? The product comparisons should still agree; the first mismatch should be the `edit-left` stdout check, because the new executable should print `5:4:present:`. Update the two fresh stdout expectations for `edit-left` and `remove-empty` and rerun. Leave the stale control alone: changing today's source cannot change yesterday's executable.
+For the other half of the decision — *if* an entry is available, which dependencies do we still need? — run the [planner trace](planner.md#run-the-planner). Its `hit` and `miss` replies are supplied by the test. Its `build` lines describe planned work, not compiler invocations.
 
 ## What would count as an actual hit?
 
-Neither test above measures one. For a separate local-store experiment, see [Testing Kiri](qualification.md#run-the-local-cache-experiment) for the extra Linux ARM64 sandbox and verified SDK requirements. On that prepared runner with `KIRI_PROOF_SDK` set, run:
-
-```sh
-cargo test --locked --offline --features offline-proof --test offline app_only_edit_reuses_both_libraries -- --ignored --exact --nocapture
-```
-
-This time only the **application assertion** changes. Look for the edited writer's two `unit_reads` and one compile, then the edited reader's `outcome: hit`, zero compiles and one launch. The integration test requires the linked test to fail again on the hit. That is evidence of reuse and a fresh verdict; matching cold products alone is not. Neither fixture proves input coverage for an arbitrary build script or a speedup for another workspace. See [the planner](planner.md#two-identities) for the distinction between recipe identity and concrete operands.
+In the [local-store experiment](qualification.md#run-the-local-cache-experiment), a writer publishes an artifact. A separate reader with no retained target looks up the current recipe, verifies the manifest and executable, and launches the test. In the [pruned-store case](../tests/offline.rs) only the final entry, manifest and executable remain: the reader must make one lookup, read two objects, compile nothing and launch once. A missing or corrupt executable must not run. This is a verified **local disk** restore, not remote execution or a speed measurement. It needs the prepared Linux ARM64 sandbox and verified SDK described in that guide.

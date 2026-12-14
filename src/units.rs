@@ -433,12 +433,16 @@ async fn rustc(
     policy: &Policy,
     work: &Path,
     source: &Inventory,
-    unit: &Unit,
+    blueprint: &Blueprint,
     output: &str,
     inputs: &[(String, Blob)],
     objects: &Path,
-    pair: Option<&Pair>,
 ) -> Result<(BTreeMap<String, Blob>, BTreeMap<Blob, PathBuf>)> {
+    let unit = blueprint
+        .units
+        .get(output)
+        .context("missing compiler unit")?;
+    let pair = blueprint.pairs.get(output);
     let sandbox = tempfile::tempdir_in(work)?;
     let root = sandbox.path();
     for dir in ["src", "target", "pilot", "tmp", "tmp/home", "tmp/cargo"] {
@@ -623,13 +627,11 @@ pub async fn build(
         let items: Vec<_> = stream::iter(actions)
             .map(|(recipe, id, exec, inputs)| {
                 let objects = &objects;
-                let units = &bp.units;
-                let pair = bp.pairs.get(&id);
+                let blueprint = &bp;
                 async move {
                     let record = if let Some(execution) = exec {
                         let (outputs, files) =
-                            rustc(p, work, source, &units[&id], &id, &inputs, objects, pair)
-                                .await?;
+                            rustc(p, work, source, blueprint, &id, &inputs, objects).await?;
                         let result = Manifest {
                             recipe: recipe.clone(),
                             execution,

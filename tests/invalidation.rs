@@ -5,6 +5,9 @@ use cargo_kiri::{
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "common/dag.rs"]
+mod dag;
+
 type Id = &'static str;
 const NODES: [Id; 4] = ["script", "expansion", "pure", "app"];
 type Kept = BTreeSet<Id>;
@@ -172,6 +175,60 @@ fn retained(old: &World, new: &World, trace: Trace, sealed: bool) -> Kept {
         .into_iter()
         .filter(|id| kept.contains_key(*id))
         .collect()
+}
+
+#[test]
+fn edits_drop_exactly_the_candidates_with_a_path_to_changed_input() {
+    // Each unit reads its own optional file. An edit creates that file;
+    // recipes stay identical, so recipe changes can't mask lost propagation.
+    let view = |id: &str, edits: u8| InputView {
+        features: BTreeSet::new(),
+        target: "host".into(),
+        values: BTreeMap::from([(
+            Input::File(id.into()),
+            (dag::bit(id) & edits != 0).then(|| Blob::bytes(b"")),
+        )]),
+        sealed_envelope: None,
+    };
+    for shape in dag::SHAPES {
+        let graph = dag::graph(shape);
+        let footprints = dag::NODES.map(|id| {
+            let reads = dag::paths(&graph, &Need::new(id, "lib"))
+                .iter()
+                .fold(0, |reads, (_, end)| reads | dag::bit(&end.action));
+            (id, reads)
+        });
+        let p = Plan::new(graph, vec![Need::new("app", "tests")]).unwrap();
+        let prior = dag::NODES
+            .into_iter()
+            .map(|id| {
+                (
+                    id.into(),
+                    CapturedInputs {
+                        recipe: p.recipe(id).clone(),
+                        coverage: Coverage::Complete,
+                        view: view(id, 0),
+                    },
+                )
+            })
+            .collect();
+        for edits in dag::MASKS {
+            let current = dag::NODES
+                .into_iter()
+                .map(|id| (id.into(), view(id, edits)))
+                .collect();
+            let expected = footprints
+                .into_iter()
+                .filter(|(_, reads)| reads & edits == 0)
+                .map(|(id, _)| (id, Basis::Observations))
+                .collect::<BTreeMap<_, _>>();
+            assert_eq!(
+                p.retained_from(&prior, &current),
+                expected,
+                "shape {shape:06b}, edits {edits:04b}"
+            );
+        }
+    }
 }
 
 #[test]
