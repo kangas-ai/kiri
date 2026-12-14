@@ -1,6 +1,6 @@
 # Contributing to Kiri
 
-A useful first report is a small example where Kiri and Cargo disagree: change one input so a test should fail, and show whether the restored executable still passes. Kiri hasn't selected a license yet; please start with a report or design discussion rather than submitting code until contribution terms are clear.
+A useful first report is a small example where Kiri and Cargo disagree: change one input so a test should fail, and show whether the restored executable still passes. Contributions to Kiri are licensed under the same [MIT License](LICENSE) as the project.
 
 ## Find the rule you're changing
 
