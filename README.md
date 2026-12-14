@@ -10,7 +10,7 @@ Kiri connects Cargo builds to remote build execution (RBE) infrastructure withou
 
 **Across machines**, a trusted runner can share what it built. Kiri looks up the requested build in an *action cache* (AC). A matching entry tells it which files it needs; the *content-addressable store* (CAS) holds those files by digest. A fresh runner can fetch and verify the test executable, then run it locally. For example, if you need to run a cached test executable, Kiri can fetch it without first downloading every intermediate library from the build.
 
-**For work that still needs compiling**, remote execution (RE) is a separate option we’re developing. The idea is to send a compiler invocation and its inputs to a worker and get the output back through the same cache. Kiri’s [experimental driver](docs/remote-execution.md) does this for selected Rust compiler actions today. Connecting a cache doesn’t turn an ordinary Cargo build into a distributed one.
+**For work that still needs compiling**, remote execution (RE) is a separate option we’re developing. The idea is to send a compiler invocation and its inputs to a worker and get the output back through the same cache. Kiri’s [experimental driver](docs/remote-execution.md) has compiled a small Rust dependency graph on NativeLink workers. We’re now testing what it takes to send compiler jobs from a real Cargo workspace to those workers. Connecting a cache alone still leaves compilation on your machine.
 
 ## Try it locally on Linux
 
@@ -63,7 +63,7 @@ By default, Kiri uses **workspace mode**: Cargo builds the targets you ask for, 
 
 **Unit mode** (`--kiri-units`) caches individual compiler outputs. Suppose a test uses two libraries and you edit just one. Kiri can fetch the unchanged library and rebuild the edited one and the test. It learns the compiler commands from Cargo, so the first build does extra work. This mode is experimental and currently limited to [selected native `test --lib` builds](docs/planner.md#where-the-model-stops).
 
-Today, unit mode is opt-in. The goal is for Kiri to reuse unchanged crates automatically when a whole-build cache lookup misses. See the [benchmarks](docs/results.md) for what happens on repeat builds and after edits.
+Today, unit mode is opt-in. We’re testing automatic reuse after a whole-build cache miss: edit the application, start with an empty target directory, and check which dependencies Kiri can safely fetch from the previous revision. See the [benchmarks](docs/results.md) for what happens on repeat builds and after edits.
 
 ## Platform support
 
