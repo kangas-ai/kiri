@@ -546,9 +546,11 @@ async fn run(start: Instant) -> Result<bool> {
     let mut success = true;
     for launch in &doc.meta.launch {
         launched += 1;
-        if !launch.run(&policy, work, &req.filter).await? {
+        if !launch.run(&policy, work, &req).await? {
             success = false;
-            break;
+            if !req.no_fail_fast {
+                break;
+            }
         }
     }
     let (export_io, receipt) = if let Some(warm::Output::Create(dest)) = &req.warm {
