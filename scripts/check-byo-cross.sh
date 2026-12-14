@@ -61,9 +61,13 @@ mkdir -p "$work/wasi-project"/{src,.cargo} "$work/wasi-cache" "$work/refused-cac
 cp Cargo.toml Cargo.lock "$work/wasi-project/"
 cd "$work/wasi-project"
 printf '%s\n' '[target.wasm32-wasip1]' "runner='./probe-runner'" > .cargo/config.toml
-printf '%s\n' '#!/bin/sh' 'touch "$HOME/runner-launched"' 'exit 91' > probe-runner
+cat > probe-runner <<'SH'
+#!/bin/sh
+: > "$HOME/runner-launched"
+exit 91
+SH
 chmod 700 probe-runner
-printf '%s\n' 'fn main() { assert_ne!(std::env::var("HOST"), std::env::var("TARGET")); println!("cargo:rustc-env=HOST_SCRIPT=ran"); }' > build.rs
+printf '%s\n' 'fn main() { assert_ne!(std::env::var("HOST").unwrap(), std::env::var("TARGET").unwrap()); println!("cargo:rustc-env=HOST_SCRIPT=ran"); }' > build.rs
 printf '%s\n' 'fn main() { println!("{}", env!("HOST_SCRIPT")); }' > src/main.rs
 toolpath="$bin:$work/cli:/usr/bin:/bin"
 wasi=wasm32-wasip1

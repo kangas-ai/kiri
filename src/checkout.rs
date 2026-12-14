@@ -116,6 +116,28 @@ fn linker_driver(name: &str) -> bool {
         && matches!(name.rsplit('-').next(), Some("gcc" | "clang"))
 }
 
+// local_options only supplies a triple for an explicit Cargo-owned build. A
+// matching runner is active configuration, not an inactive selector: `build`
+// never dispatches it. Admit one literal program, not arguments or shell text.
+fn unused_build_runner(value: &toml::Value) -> bool {
+    let name = match value {
+        toml::Value::String(s) => Some(s.as_str()),
+        toml::Value::Array(a) if a.len() == 1 => a[0].as_str(),
+        _ => None,
+    };
+    name.is_some_and(|s| {
+        let basename = s.strip_prefix("./").unwrap_or(s);
+        s.len() <= 128
+            && basename
+                .bytes()
+                .next()
+                .is_some_and(|b| b.is_ascii_alphanumeric())
+            && basename
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+    })
+}
+
 fn valid_config(table: &toml::Table, target: Option<&str>) -> bool {
     table.len() == 1
         && table
@@ -127,10 +149,12 @@ fn valid_config(table: &toml::Table, target: Option<&str>) -> bool {
                         if let Some(triple) = target {
                             return selector == triple
                                 && options.as_table().is_some_and(|t| {
-                                    t.len() == 1
-                                        && t.get("linker")
-                                            .and_then(toml::Value::as_str)
-                                            .is_some_and(linker_driver)
+                                    !t.is_empty()
+                                        && t.iter().all(|(key, value)| match key.as_str() {
+                                            "linker" => value.as_str().is_some_and(linker_driver),
+                                            "runner" => unused_build_runner(value),
+                                            _ => false,
+                                        })
                                 });
                         }
                         matches!(
