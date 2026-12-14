@@ -4,9 +4,9 @@ Kiri is an experimental Rust build accelerator for Cargo, inspired by [Siso](htt
 
 In Finnish, *kiri* is the burst of speed at the end of a race.
 
-Kiri’s goal is to reuse Rust compiler work **after the source changes**, even when Cargo starts with an empty `target/`. If you edit an application but neither of its libraries changes, the next build should be able to reuse both libraries and compile just the application. Cargo still resolves the dependencies; there’s no second set of build rules.
+Suppose you edit a CLI and push the change. CI starts with an empty `target/`, but the libraries the CLI uses haven’t changed. Kiri’s goal is to fetch those libraries from the previous build and compile just the CLI. You keep your `Cargo.toml`; Cargo still resolves the dependencies.
 
-**[Start here: make a test fail without recompiling it](docs/learn.md).** Run a tiny library's test, create one empty file, and run it again. Look for Cargo's `Fresh` next to a failing assertion. This five-minute Linux exercise uses the default client, no cache server or SDK; allow separately for building Kiri itself.
+**[Try Kiri locally](docs/learn.md).** Run a small test, create an empty file, then run the test again. On the second run, Cargo prints `Fresh` and the test fails: the executable hasn’t changed, but the file it checks now exists. You can try this on Linux without a cache server.
 
 **Platform support:** Kiri currently runs on Linux. CI tests the client on ARM64 and x86-64; the verified SDK and remote-execution trials use Linux ARM64. Native macOS and Windows are not yet supported.
 
@@ -23,7 +23,7 @@ Kiri’s goal is to reuse Rust compiler work **after the source changes**, even 
 
 The configured client caches a Cargo command's outputs as a group by default. [`--kiri-units`](docs/planner.md#where-the-model-stops) experiments with reuse of individual compiler outputs for selected native library tests. Neither shared storage nor the local exercise requires remote execution; [execution workers](docs/remote-execution.md) are a separate experiment.
 
-## What changed-revision reuse has shown
+## What gets rebuilt after an edit?
 
 Two local fixtures compared an earlier development build with fresh-target Cargo. The counts are compiler invocations, not elapsed time:
 
@@ -39,7 +39,7 @@ See the [qualification results](docs/results.md) for the controls, failures and 
 ## Explore the design
 
 - [Why Kiri?](docs/why-kiri.md) — where existing tools fit and when looking up the final output saves work.
-- [Architecture](docs/architecture.md) — follow a request from source snapshot to fresh test verdict.
+- [Architecture](docs/architecture.md) — follow a build from its source files to a running test.
 - [Reproducible build environments](docs/sdk.md) — the SDK Kiri needs today and the plan for building your own.
 - [Planner](docs/planner.md) — how Kiri identifies recipes and decides which dependencies to visit.
 - [Cache and trust](docs/cache.md) — how artifacts move and who can publish executable code.
