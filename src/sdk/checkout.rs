@@ -7,7 +7,6 @@ use serde::Deserialize;
 use serde_json::{json, Value as Json};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
     io::Read,
     path::{Component, Path, PathBuf},
 };
