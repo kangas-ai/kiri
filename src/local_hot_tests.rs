@@ -59,6 +59,7 @@ fn document(names: &[&str], key: &Blob) -> Document {
             cargo_boundary: false,
             build_targets: vec![],
             test_programs: vec![],
+            nextest_workspace: None,
             inventory: Blob::bytes(b"fixture"),
             omitted_bytes: 0,
         },
