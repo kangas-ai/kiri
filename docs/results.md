@@ -2,6 +2,35 @@
 
 [How to reproduce the fixture](qualification.md) · [How to read timings](performance.md) · [Architecture](architecture.md)
 
+## 2026-12-14 — ripgrep: matched local edits
+
+On Linux ARM64, Kiri `4e59f958`, ripgrep `3e85c6c1`, Rust 1.100.1, 16 jobs, default features and the dev profile, `local --cargo-owned` matched plain Cargo on all 603 named outcomes (386 integration and 217 library tests). The original config and lockfile stayed in place. Each edit arm had its own parent-primed target; setup is excluded from edit wall. One observation per case, not a timing distribution.
+
+| Input | Kiri local | Retained Cargo | Clean Cargo | Compiler calls: Kiri / retained / clean |
+|---|---:|---:|---:|---|
+| No edit | 1.4 s | 0.9 s | — | 0 / 0 / — |
+| CLI edit, expected failure | 3.0 s | 2.3 s | 14.0 s | 2 / 2 / 64 |
+| CLI edit and updated expectation | 2.9 s | 2.5 s | 13.8 s | 2 / 2 / 64 |
+| Library edit | 3.9 s | 3.5 s | 13.8 s | 4 / 4 / 64 |
+
+Only `feature::f1404_nothing_searched_warning` failed in the deliberate red case. The observed CLI behavior also matched. Kiri did not remove work relative to retained Cargo; it added 0.4–0.7 s on these edits. This is host-local Cargo freshness, not shared artifact reuse or remote execution.
+
+## 2026-12-14 — NativeLink: identical restore versus changed revision
+
+Kiri `f3f06c8`, NativeLink `f22e642`, Linux ARM64, Rust 1.97.1, 16 jobs, `smol` profile. Compilation was local; NativeLink supplied storage only. A writer published 1.52 GB after 717 compiler calls in 211.9 s. An independent empty-target reader restored the same revision in **9.3 s, zero compiles**. Stock nextest 0.9.152 then ran **2,042 tests successfully, 11 skipped, in 43.9 s**, with no Cargo or compiler invocation. This run used an adapter derived from native Cargo metadata, matching runtime libraries, source paths and writable working directories; it was not a standalone nextest export. Kiri's own sandboxed launcher did not complete that suite: a MongoDB fixture attempted a network download.
+
+With only the parent seeded, an application comment edit **missed the entire final-result entry: 717 compiles, 209.0 s to build, 253.4 s through the fresh verdict**. This pin did not reuse intermediate dependencies in this workflow. The 9.3 s identical restore is not a changed-build speedup.
+
+For context, Bazel 9.3.1 with NativeLink storage took 351.9 s to seed `build //...` and 66.5 s to restore it (3,022 cache-served actions). Its fresh test run passed all 2,027 cases shared with the Cargo control; three Cargo-only programs accounted for the other 15 passing cases. Bazel built different products with different profile and lint settings. Its edited builds retained a local output base. **These are not paired speed ratios.**
+
+## 2026-12-14 — Parent reuse on a small fixture
+
+Experimental PR #16 pin `8793c284`, isolated ARM64 SDK with Rust 1.94.0: after an app comment edit, the parent-seeded workspace compiled three units and restored one verified library; clean Cargo compiled four. Changing the library itself restored none and compiled four. Exported payloads and fresh verdicts matched, including the deliberate failed test. The seeded app edit took **9.75 s versus 8.5 s clean**. One avoided compile did not amortize setup on this fixture. This is not a NativeLink result; at that pin the targeted fixture passed but strict Clippy did not.
+
+## 2026-12-14 — Live remote execution on ARM64
+
+Using the experimental `kiri-rustc-re` driver (`f3f06c8`) and NativeLink (`f22e642`), one uncached compiler action produced a 1,064-byte object matching the independently built control. The warm lookup returned the same object with no submission and no worker start. On the fixed six-action graph, worker starts were **6 cold, 0 warm and 4 after a leaf edit**; the two unaffected actions hit. See the [control and worker evidence requirements](rustc-execution.md). This qualifies the fixed workloads, not general remote Cargo builds. On NativeLink's real `error_tests` harness the initial Kiri trial stopped before execution on unmodeled native archive inputs; there is no Kiri-versus-Bazel RE timing for that target here.
+
 ## 2026-12-14 — Planner and Cargo correctness
 
 [Revision `7ddb387`](https://github.com/kschzt/kiri/tree/7ddb387f9ce6df06cfd912c69f2459e9182fa580) passed the Linux ARM64 all-targets suites in three configurations: default, `remote-execution` and `offline-proof`. Both release binaries (`cargo-kiri` and `kiri-rustc-wrapper`) built successfully.
