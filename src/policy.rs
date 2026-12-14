@@ -7,9 +7,19 @@ use std::{collections::BTreeMap, fs::{self, File, Permissions}, os::unix::fs::{M
           path::{Path, PathBuf}, process::Stdio, time::{Duration, UNIX_EPOCH}};
 use tokio::process::Command;
 
-#[cfg(not(feature="offline-proof"))]
+/// Local execution is opt-in and never an error path from runner policy loading.
+/// Even an unreadable or dangling policy must not turn a reader into a compiler.
+pub fn allow_checkout() -> Result<()> {
+    ensure!(unsafe { libc::geteuid() } != 0, "local builds require an unprivileged user");
+    ensure!(!cfg!(feature = "offline-proof") && std::env::var_os("KIRI_PROOF_ROLE").is_none(),
+            "proof roles cannot use local mode");
+    ensure!(matches!(Path::new(ROOT).symlink_metadata(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound), "runner policy prevents local mode");
+    Ok(())
+}
+
 const ROOT: &str = "/etc/gl-hermetic/kiri";
-const SDK: &str = "/opt/gl-hermetic/sdk";
+pub(crate) const SDK: &str = "/opt/gl-hermetic/sdk";
 
 fn valid_scope(scope: &str) -> bool {
     scope.len() <= 255 && scope.ends_with("/cargo-demand") && scope.split('/').all(|part| {
@@ -46,16 +56,7 @@ pub struct Policy {
 
 #[cfg(not(feature="offline-proof"))]
 fn trusted(file: &str) -> Result<Vec<u8>> {
-    let path = Path::new(ROOT).join(file);
-    ensure!(path.canonicalize()? == path, "policy alias");
-    for node in path.ancestors() {
-        let meta = node.symlink_metadata()?;
-        ensure!(meta.uid() == 0 && meta.mode() & 0o022 == 0, "untrusted policy");
-    }
-    let meta = path.metadata()?;
-    ensure!(meta.is_file() && meta.len() < 128 * 1024, "bad policy input");
-    if file == "client.key" { ensure!(meta.mode() & 0o007 == 0, "public key material"); }
-    Ok(fs::read(path)?)
+    cargo_kiri::auth::operator_file(Path::new(ROOT), file)
 }
 
 impl Policy {
@@ -176,7 +177,9 @@ pub fn install(work: &Path, name: &str, content: &str) -> Result<()> {
 }
 
 pub fn sandbox(p: &Policy, work: &Path, cwd: &str, build: bool, extra: &BTreeMap<String,String>) -> Result<Command> {
-    ensure!(cwd == "/src" || cwd.starts_with("/src/"), "bad working directory");
+    ensure!(cwd == "/src" || cwd.starts_with("/src/") ||
+            (build && cwd.starts_with("/opt/vendor/") && extra.get("CARGO_MANIFEST_DIR").map(String::as_str) == Some(cwd)),
+            "bad working directory");
     safe(&cwd[1..])?;
     let mut cmd = Command::new("/usr/bin/bwrap");
     cmd.kill_on_drop(true).env_clear().current_dir("/").stdin(Stdio::null())

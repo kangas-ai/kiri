@@ -7,14 +7,38 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.94"
 publish = false
+default-run = "cargo-kiri"
 
 [features]
 offline-proof = []
+remote-execution = []
+native-wrapper = []
+
+[[bin]]
+name = "kiri-rustc-wrapper"
+path = "src/bin/kiri-rustc-wrapper.rs"
+required-features = ["native-wrapper"]
+
+[[test]]
+name = "native_wrapper"
+path = "tests/native_wrapper.rs"
+required-features = ["native-wrapper"]
+
+[[test]]
+name = "native_cache"
+path = "tests/native_cache.rs"
+required-features = ["native-wrapper"]
+
+[[bin]]
+name = "kiri-rustc-re"
+path = "src/bin/kiri-rustc-re.rs"
+required-features = ["remote-execution"]
 
 [dependencies]
 anyhow = "=1.0.104"
 serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = "=1.0.154"
+toml = { version = "=0.8.23", default-features = false, features = ["parse"] }
 sha2 = "=0.10.9"
 tempfile = "=3.27.0"
 libc = "=0.2.191"
@@ -23,3 +47,9 @@ tonic = { version = "=0.12.3", default-features = false, features = ["transport"
 tokio = { version = "=1.54.1", features = ["rt-multi-thread", "macros", "fs", "io-util", "signal", "time", "process"] }
 tokio-stream = "=0.1.17"
 futures-util = "=0.3.31"
+
+# Drive the real tonic client over tokio::io::duplex, without binding a socket.
+[dev-dependencies]
+hyper = { version = "=1.13.1", features = ["http2", "server"] }
+hyper-util = { version = "=0.1.22", features = ["tokio"] }
+tower = { version = "=0.4.13", features = ["util"] }

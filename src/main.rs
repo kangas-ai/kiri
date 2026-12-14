@@ -1,7 +1,18 @@
 //! Cargo-native local execution with storage-only REAPI. Experimental, no cutover.
 mod cargo;
+mod checkout;
+mod explain;
+mod local;
+#[cfg(all(test, feature = "offline-proof", target_os = "linux"))]
+mod local_hot_tests;
 mod policy;
+#[cfg(target_os = "linux")]
+mod publish;
+#[cfg(all(feature="native-wrapper", target_os="linux"))] mod project_config;
+mod sdk;
 mod units;
+mod vendor;
+mod warm;
 #[cfg(feature="offline-proof")] mod disk;
 #[cfg(feature="offline-proof")] use disk::Remote;
 #[cfg(not(feature="offline-proof"))] use cargo_kiri::remote::Remote;
@@ -12,11 +23,22 @@ use cargo_kiri::{Action, Blob, Graph, Manifest, Need, Plan, Work};
 use policy::Policy;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::{collections::{BTreeMap, BTreeSet}, fs::{self, File}, os::unix::fs::MetadataExt,
+use std::{collections::{BTreeMap, BTreeSet}, fs::{self, File}, os::unix::fs::{MetadataExt, PermissionsExt},
           path::{Path, PathBuf}, time::Instant};
 
 const META: &str = "kiri.inventory";
 const ACTION: &str = "cargo";
+
+async fn record(remote: &Remote, digest: &Blob, _scratch: &Path) -> Result<Vec<u8>> {
+    ensure!(digest.size <= 96 << 20, "record bound");
+    #[cfg(feature="offline-proof")]
+    { remote.record(digest) }
+    #[cfg(not(feature="offline-proof"))]
+    {
+        remote.fetch(&BTreeMap::from([(digest.clone(),_scratch.to_owned())])).await?;
+        Ok(fs::read(_scratch)?)
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -25,6 +47,8 @@ struct Meta {
     diagnostics: Vec<String>,
     executable: BTreeSet<String>,
     cargo_units: usize,
+    cargo_boundary: bool,
+    inventory: Blob,
     omitted_bytes: u64,
 }
 
@@ -60,24 +84,20 @@ impl Document {
     fn destinations(&self, scratch: &Path) -> BTreeMap<Blob, PathBuf> {
         self.payloads().map(|(_,b)| (b.clone(), scratch.join(&b.hash))).collect()
     }
-    fn materialize(&self, work: &Path, cached: &BTreeMap<Blob,PathBuf>, epoch: u64) -> Result<()> {
+    // Called only after a fully verified fetch into a new invocation-private objects directory.
+    // No sandbox is running or sees that directory. A checkout/cache pathname is not such evidence.
+    fn materialize(&self, work: &Path, cached: &BTreeMap<Blob,PathBuf>, epoch: u64) -> Result<local::Io> {
+        let mut io = local::Io::default();
+        let mut remaining = BTreeMap::new();
+        for (_,blob) in self.payloads() { *remaining.entry(blob).or_insert(0usize) += 1; }
         for (name, blob) in self.payloads() {
-            let dest = work.join(name);
-            let parent = dest.parent().context("output parent")?;
-            fs::create_dir_all(parent)?;
-            ensure!(parent.canonicalize()? == parent && dest.symlink_metadata().is_err(), "unsafe destination");
-            // Scratch and private view are on the same filesystem. The first
-            // name consumes the verified blob without another full copy.
-            let source = &cached[blob];
-            if fs::hard_link(source, &dest).is_err() { fs::copy(source, &dest)?; }
+            let dest = local::vacant(work,name)?;
+            let count = remaining.get_mut(blob).context("missing object count")?; *count -= 1;
+            local::place(cached.get(blob).context("missing verified object")?,&dest,blob,*count==0,false,&mut io)?;
             let mode = if self.meta.executable.contains(name) { 0o755 } else { 0o644 };
-            if dest.metadata()?.nlink() > 2 && (dest.metadata()?.mode() & 0o777) != mode {
-                fs::remove_file(&dest)?;
-                fs::copy(source, &dest)?;
-            }
             policy::stamp(&dest, mode, epoch)?;
         }
-        Ok(())
+        Ok(io)
     }
 }
 
@@ -88,36 +108,39 @@ fn make_document(work: &Path, built: Built, recipe: Blob, execution: Blob) -> Re
         if work.join(name).metadata()?.mode() & 0o111 != 0 { executable.insert(name.clone()); }
     }
     let meta = Meta { launch: built.launch, diagnostics: built.diagnostics, executable,
-        cargo_units: built.cargo_units, omitted_bytes: built.omitted_bytes };
+        cargo_units: built.cargo_units, cargo_boundary: built.cargo_boundary,
+        inventory: Blob::of(&built.inventory)?, omitted_bytes: built.omitted_bytes };
     outputs.insert(META.into(), Blob::of(&meta)?);
     Ok(Document { manifest: Manifest { recipe, execution, outputs }, meta })
 }
 
-fn export(work: &Path, dest: &Path, document: &Document) -> Result<()> {
-    ensure!(dest.is_absolute() && !dest.exists(), "destination must be a fresh absolute path");
+fn export(work: &Path, dest: &Path, document: &Document) -> Result<local::Io> {
+    Ok(export_tree(work, dest, document, None)?.0)
+}
+
+fn export_tree(work: &Path, dest: &Path, document: &Document, retain: Option<&Blob>)
+    -> Result<(local::Io, Option<String>)> {
+    ensure!(dest.is_absolute() && dest.symlink_metadata().is_err_and(|e|e.kind()==std::io::ErrorKind::NotFound),
+            "destination must be a fresh absolute path");
+    let mut io = local::Io::default();
     let parent = dest.parent().context("bad export parent")?;
     ensure!(parent.canonicalize()? == parent, "export path alias");
-    let tmp = tempfile::Builder::new().prefix(".kiri-").tempdir_in(parent)?;
-    for (name, _) in document.payloads() {
-        let path = tmp.path().join(name);
-        fs::create_dir_all(path.parent().context("output parent")?)?;
+    let tmp = tempfile::Builder::new().prefix(".kiri-").permissions(fs::Permissions::from_mode(0o700)).tempdir_in(parent)?;
+    for (name, blob) in document.payloads() {
+        let path = local::vacant(tmp.path(),name)?;
         let src = cargo::confined(work, name)?;
-        if fs::hard_link(&src, &path).is_err() { fs::copy(src, path)?; }
+        local::place(&src,&path,blob,false,true,&mut io)?;
+        let mode = if document.meta.executable.contains(name) { 0o755 } else { 0o644 };
+        fs::set_permissions(path, fs::Permissions::from_mode(if retain.is_some() { mode & 0o500 } else { mode }))?;
     }
-    fs::write(tmp.path().join("inventory.json"), serde_json::to_vec(document)?)?;
-    #[cfg(target_os="linux")]
-    {
-        use std::{ffi::CString, os::unix::ffi::OsStrExt};
-        let from = CString::new(tmp.path().as_os_str().as_bytes())?;
-        let to = CString::new(dest.as_os_str().as_bytes())?;
-        // Both names point into the same validated parent, no overwrite race.
-        if unsafe { libc::renameat2(libc::AT_FDCWD, from.as_ptr(), libc::AT_FDCWD,
-                                   to.as_ptr(), libc::RENAME_NOREPLACE) } != 0 {
-            return Err(std::io::Error::last_os_error().into());
-        }
-    }
+    let inventory = serde_json::to_vec(document)?;
+    if let Some(record) = retain { ensure!(Blob::bytes(&inventory) == *record, "noncanonical retained inventory"); }
+    fs::write(tmp.path().join("inventory.json"), inventory)?;
+    let receipt = retain.map(|record| warm::seal(tmp.path(), dest, record, document)).transpose()?;
+    #[cfg(target_os = "linux")]
+    publish::rename_new(tmp.path(), dest)?;
     #[cfg(not(target_os="linux"))] bail!("Linux only");
-    Ok(())
+    Ok((io, receipt))
 }
 
 // Read exactly the operator-authorized comparison object. No digest or endpoint
@@ -139,27 +162,39 @@ async fn compare(start: Instant) -> Result<bool> {
 
 async fn run(start: Instant) -> Result<bool> {
     let argv: Vec<_> = std::env::args().skip(1).collect();
+    let args = if argv.first().is_some_and(|s| s == "kiri") { &argv[1..] } else { &argv[..] };
+    if let Some(op @ ("enable" | "status" | "disable")) = args.first().map(String::as_str) {
+        ensure!(args.len() == 1, "run cargo kiri {op} without arguments from the project root");
+        #[cfg(all(feature="native-wrapper", target_os="linux"))] { return project_config::run(op); }
+        #[cfg(not(all(feature="native-wrapper", target_os="linux")))] bail!("project configuration requires Linux and the native-wrapper feature");
+    }
+    if args.first().is_some_and(|s| s == "sdk") { return sdk::run(&args[1..]); }
+    if args.first().is_some_and(|s| s == "local") { return checkout::run(&args[1..]).await; }
     if argv == ["compare"] || argv == ["kiri", "compare"] { return compare(start).await; }
-    let req = Request::parse(argv)?;
+    let (explain, mut req) = explain::parse(argv)?;
     let policy = Policy::load()?;
-    let tmp = tempfile::Builder::new().prefix("kiri-").tempdir_in("/var/tmp")?;
+    if let Some(output) = &req.warm { output.check(&policy.source)?; }
+    let tmp = tempfile::Builder::new().prefix("kiri-").permissions(fs::Permissions::from_mode(0o700)).tempdir_in("/var/tmp")?;
     let work = tmp.path();
     let source = policy::snapshot(&policy, work)?;
+    req.git = vendor::load(work, &req.cwd, Path::new(policy::SDK), req.units)?;
     cargo::scripts(work)?;
     let driver = Blob::read(File::open(std::env::current_exe()?)?)?;
     let bwrap = Blob::read(File::open("/usr/bin/bwrap")?)?;
     let kernel = fs::read_to_string("/proc/sys/kernel/osrelease")?;
     let platform = Blob::of(&("kiri-cargo-v2", &policy.scope, &policy.sdk_sha256, &policy.commit,
-            policy.epoch, policy.jobs, &policy.generated_dirs, &policy.commit_env, kernel, bwrap, driver))?;
+            policy.epoch, policy.jobs, &policy.generated_dirs, &policy.commit_env, &kernel, &bwrap, &driver))?;
     let input = Blob::of(&(&platform, &source, &req))?;
     let graph = Graph::from([(ACTION.into(), Action { inputs: input, deps: vec![] })]);
     let mut plan = Plan::new(graph, vec![Need::new(ACTION, META)])?;
     let recipe = plan.recipe(ACTION).clone();
     let prep_ms = start.elapsed().as_millis();
     if req.control {
+        if explain { eprintln!("Kiri: control requested; bypassing the result cache."); }
         ensure!(policy.writer(), "reader refuses control compilation");
         let built = cargo::compile(&policy, work, &req).await?;
         let units = built.cargo_units;
+        let inventory = Blob::of(&built.inventory)?;
         let passed = !built.control_failed;
         let compiles = built.compiles;
         let probes = built.probes;
@@ -168,35 +203,55 @@ async fn run(start: Instant) -> Result<bool> {
             export(work, dest, &doc)?;
         }
         eprintln!("KIRI {}", json!({"outcome":"uncached-cargo", "compiles":compiles, "probes":probes,
-            "cargo_units":units, "passed":passed, "prep_ms":prep_ms, "total_ms":start.elapsed().as_millis()}));
+            "cargo_units":units, "inventory":inventory, "passed":passed, "prep_ms":prep_ms, "total_ms":start.elapsed().as_millis()}));
         return Ok(passed);
     }
     let remote = policy.remote().await?;
     let lookup = Instant::now();
     let hit = remote.lookup(&recipe).await?;
     let lookup_ms = lookup.elapsed().as_millis();
+    if explain {
+        eprintln!("Kiri: {} Preparation: {prep_ms} ms; lookup: {lookup_ms} ms.",
+            explain::decision(hit.is_some(), policy.writer(), req.units));
+    }
     let manifest_file = work.join("metadata");
     let objects = work.join("objects");
     fs::create_dir(&objects)?;
     let mut unit_reads = 0;
     let mut unit_bytes = 0;
+    let mut materialize_io = local::Io::default();
+    let mut warm_io = None;
     let (doc, record, compiles, probes) = if let Some(ref digest) = hit {
-        remote.fetch(&BTreeMap::from([(digest.clone(), manifest_file.clone())])).await?;
-        let doc: Document = serde_json::from_slice(&fs::read(&manifest_file)?)?;
+        let doc: Document = serde_json::from_slice(&record(&remote,digest,&manifest_file).await?)?;
         doc.validate(&req, &recipe, &policy.generated_dirs)?;
         plan.observe(ACTION, Some(doc.manifest.clone()))?;
         ensure!(plan.ready(1)?.is_empty(), "unexpected work on hit");
         for message in &doc.meta.diagnostics { eprint!("{message}"); }
-        let files = doc.destinations(&objects);
-        remote.fetch(&files).await?;
-        doc.materialize(work, &files, policy.epoch)?;
+        if let Some(warm::Output::Reuse(path, token)) = &req.warm {
+            let mut stats = warm::Stats::default();
+            if let Err(e) = warm::reuse(path, token, digest, &doc, (req.op == "test").then_some(work), policy.epoch, &mut stats) {
+                eprintln!("KIRI_WARM {}", json!({"outcome":"refused", "warm_io":stats, "storage":remote.stats()}));
+                return Err(e);
+            }
+            warm_io = Some(stats);
+        } else {
+            let files = doc.destinations(&objects);
+            remote.fetch(&files).await?;
+            materialize_io = doc.materialize(work, &files, policy.epoch)?;
+        }
         (doc, digest.clone(), 0, 0)
     } else {
         ensure!(policy.writer(), "cache miss on read-only runner; no compilation");
+        ensure!(!matches!(&req.warm, Some(warm::Output::Reuse(..))), "retained output needs a current AC hit");
         plan.observe(ACTION, None)?;
         let Some(Work::Build(_,execution)) = plan.ready(1)?.pop() else { bail!("expected Cargo work") };
         let built = if req.units {
-            units::build(&remote, &policy, work, &req, &source, &platform).await?
+            // Keep the final action revision-specific. Only share compiler work
+            // across commits when the stamp is not exposed to the compiler.
+            let unit_platform = Blob::of(&("kiri/unit-platform/2", &policy.scope, &policy.sdk_sha256,
+                policy.commit_env.as_ref().map(|key| (key, &policy.commit)), policy.epoch, policy.jobs,
+                &policy.generated_dirs, &kernel, &bwrap, &driver))?;
+            units::build(&remote, &policy, work, &req, &source, &unit_platform).await?
         } else { cargo::compile(&policy, work, &req).await? };
         unit_reads = built.unit_reads;
         unit_bytes = built.unit_bytes;
@@ -211,36 +266,49 @@ async fn run(start: Instant) -> Result<bool> {
         let digest = Blob::bytes(&bytes);
         fs::write(&manifest_file, bytes)?;
         files.insert(digest.clone(), manifest_file.clone());
-        remote.put(&files).await?;
-        remote.publish(&recipe, &digest, &objects).await?;
+        remote.publish_files(&recipe, &digest, files, &objects).await?;
         // Hide unexported intermediates and dirty temp files even on a miss.
         fs::rename(work.join("target"), work.join("cold"))?;
         fs::create_dir(work.join("target"))?;
-        for (name, _) in doc.payloads().filter(|(name,_)| name.starts_with("target/")) {
-            let dest = work.join(name);
-            fs::create_dir_all(dest.parent().context("output parent")?)?;
-            fs::hard_link(work.join("cold").join(&name[7..]), dest)?;
+        for (name, blob) in doc.payloads().filter(|(name,_)| name.starts_with("target/")) {
+            let dest = local::vacant(work,name)?;
+            local::place(&work.join("cold").join(&name[7..]),&dest,blob,true,false,&mut materialize_io)?;
         }
         fs::rename(work.join("tmp"), work.join("cold-tmp"))?;
         for sub in ["tmp", "tmp/home", "tmp/cargo"] { fs::create_dir(work.join(sub))?; }
         (doc, digest, compiles, probes)
     };
     let usable_ms = start.elapsed().as_millis();
+    if explain {
+        let materialized: u64 = doc.destinations(&objects).keys().map(|b| b.size).sum();
+        eprintln!("Kiri: outputs ready at {usable_ms} ms; {materialized} unique payload bytes, {compiles} compiler invocations, {unit_reads} unit reads.");
+    }
     let mut launched = 0;
     let mut success = true;
     for launch in &doc.meta.launch {
         launched += 1;
         if !launch.run(&policy, work).await? { success = false; break; }
     }
-    if let Some(dest) = &req.output { export(work, dest, &doc)?; }
+    let (export_io, receipt) = if let Some(warm::Output::Create(dest)) = &req.warm {
+        let (io, token) = export_tree(work, dest, &doc, Some(&record))?;
+        (Some(io), token)
+    } else {
+        (req.output.as_ref().map(|dest| export(work,dest,&doc)).transpose()?, None)
+    };
+    if explain {
+        eprintln!("Kiri: {launched} fresh harness launches; success={success}; elapsed {} ms.", start.elapsed().as_millis());
+    }
     let requested: u64 = doc.destinations(&objects).keys().map(|b| b.size).sum();
     eprintln!("KIRI {}", json!({"outcome":if hit.is_some() {"hit"} else {"published"},
         "recipe":recipe, "manifest":record, "compiles":compiles, "probes":probes,
-        "cargo_units":doc.meta.cargo_units, "harnesses":doc.meta.launch.len(), "launched":launched,
+        "cargo_boundary":doc.meta.cargo_boundary, "cargo_units":doc.meta.cargo_units, "inventory":doc.meta.inventory,
+        "harnesses":doc.meta.launch.len(), "launched":launched,
         "passed":success, "prep_ms":prep_ms, "lookup_ms":lookup_ms, "usable_ms":usable_ms,
         "total_ms":start.elapsed().as_millis(), "payload_bytes":requested,
-        "requested_bytes":if hit.is_some() { requested } else { 0 }, "manifest_bytes":record.size,
-        "unit_reads":unit_reads,"unit_bytes":unit_bytes, "omitted_logical_bytes":doc.meta.omitted_bytes,"storage":remote.stats()}));
+        "requested_bytes":if hit.is_some() && warm_io.is_none() { requested } else { 0 }, "manifest_bytes":record.size,
+        "retain_receipt":receipt, "warm_io":warm_io,
+        "unit_reads":unit_reads,"unit_bytes":unit_bytes, "omitted_logical_bytes":doc.meta.omitted_bytes,
+        "materialize_io":materialize_io, "export_io":export_io, "storage":remote.stats()}));
     Ok(success)
 }
 

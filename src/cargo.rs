@@ -14,8 +14,11 @@ pub struct Request {
     pub cwd: String,
     pub flags: Vec<String>,
     pub units: bool,
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub git: Option<crate::vendor::Git>,
     pub filter: Vec<String>,
     #[serde(skip)] pub output: Option<PathBuf>,
+    #[serde(skip)] pub warm: Option<crate::warm::Output>,
     #[serde(skip)] pub control: bool,
 }
 
@@ -25,10 +28,22 @@ impl Request {
         if it.peek().is_some_and(|s| s == "kiri") { it.next(); }
         let op = it.next().context("cargo kiri build|check|test")?;
         ensure!(matches!(op.as_str(), "build"|"check"|"test"), "unsupported operation");
-        let mut out = Request { op, cwd: "/src".into(), flags: vec![], filter: vec![], output: None, units: false, control: false };
+        let mut out = Request { op, git: None, cwd: "/src".into(), flags: vec![], filter: vec![], output: None, warm: None, units: false, control: false };
         while let Some(arg) = it.next() {
             match arg.as_str() {
-                "--kiri-out" => out.output = Some(it.next().context("missing output directory")?.into()),
+                "--kiri-out" | "--kiri-retain-out" | "--kiri-reuse-out" => {
+                    ensure!(out.output.is_none() && out.warm.is_none(), "choose one output mode");
+                    let path = it.next().context("missing output directory")?.into();
+                    match arg.as_str() {
+                        "--kiri-out" => out.output = Some(path),
+                        "--kiri-retain-out" => out.warm = Some(crate::warm::Output::Create(path)),
+                        _ => {
+                            let receipt = it.next().context("missing retain receipt")?;
+                            Blob { hash: receipt.clone(), size: 0 }.validate()?;
+                            out.warm = Some(crate::warm::Output::Reuse(path, receipt));
+                        }
+                    }
+                }
                 "--kiri-control" => out.control = true,
                 "--kiri-units" => out.units = true,
                 "--kiri-subdir" => {
@@ -54,7 +69,11 @@ impl Request {
             ensure!(out.flags.iter().any(|a| matches!(a.as_str(), "--lib" | "--tests" | "--test" | "--bins" | "--bin")),
                     "select --tests or an explicit test target; doctests are unsupported");
         }
-        if out.op == "build" { ensure!(out.output.is_some(), "build needs --kiri-out NEW_DIRECTORY"); }
+        if out.warm.is_some() {
+            ensure!(!out.control && !out.units && matches!(out.op.as_str(), "build" | "test"),
+                "retention supports only workspace builds or tests");
+        }
+        if out.op == "build" { ensure!(out.output.is_some() || out.warm.is_some(), "build needs an output directory"); }
         if out.units {
             ensure!(out.cwd == "/src" && out.op == "test" && out.flags.iter().any(|a| a == "--lib") &&
                     out.flags.iter().all(|a| !a.starts_with('-') || matches!(a.as_str(), "-p"|"--package"|"--lib"|"--workspace"|"--release")),
@@ -89,6 +108,8 @@ impl Launch {
 }
 
 pub fn allowed(key: &str) -> bool {
+    // Never replay Cargo's jobserver or capture runner in an isolated unit or harness.
+    if key == "CARGO_MAKEFLAGS" || key.ends_with("_RUNNER") { return false; }
     key.starts_with("CARGO_") || matches!(key, "LD_LIBRARY_PATH" | "OUT_DIR" | "RUST_BACKTRACE" | "RUSTC" | "RUSTDOC")
 }
 
@@ -173,10 +194,15 @@ pub struct Built {
     pub diagnostics: Vec<String>,
     pub compiles: usize,
     pub control_failed: bool,
+    pub cargo_boundary: bool,
+    pub vendor_manifests: BTreeSet<String>,
+    // Cargo's resolved manifest and reported archive, not a guessed crate name.
+    pub vendor_archives: BTreeSet<(String, String)>,
     pub unit_reads: usize,
     pub unit_bytes: u64,
     pub probes: usize,
     pub cargo_units: usize,
+    pub inventory: BTreeSet<Blob>,
     pub omitted_bytes: u64,
 }
 
@@ -191,6 +217,10 @@ pub async fn compile(p: &Policy, work: &Path, request: &Request) -> Result<Built
         "--locked", "--offline", "--message-format=json",
         "--config", "source.crates-io.replace-with=\"pilot-vendor\"",
         "--config", "source.pilot-vendor.directory=\"/opt/vendor\""]);
+    if let Some(git) = &request.git {
+        ensure!(!request.units, "Git source in unit mode");
+        for setting in &git.config { command.arg("--config").arg(setting); }
+    }
     if !request.filter.is_empty() { command.arg("--").args(&request.filter); }
     let mut child = command.stdout(Stdio::piped()).spawn()?;
     let mut pipe = BufReader::new(child.stdout.take().context("Cargo stdout")?).lines();
@@ -212,10 +242,33 @@ pub async fn compile(p: &Policy, work: &Path, request: &Request) -> Result<Built
                 eprint!("{text}");
                 built.diagnostics.push(text.to_string());
             },
+            Some("build-script-executed") => built.cargo_boundary = true,
             Some("compiler-artifact") => {
+                // Inspect dependencies too, before filtering workspace artifacts.
+                // Never learn individual actions from a dynamic Cargo graph.
+                if request.units {
+                    let manifest = msg["manifest_path"].as_str().context("missing Cargo manifest")?;
+                    if manifest.starts_with("/opt/vendor/") {
+                        built.vendor_manifests.insert(manifest.to_owned());
+                        for file in msg["filenames"].as_array().context("missing Cargo filenames")? {
+                            let path = file.as_str().context("invalid Cargo filename")?;
+                            if path.ends_with(".rlib") {
+                                built.vendor_archives.insert((manifest.to_owned(), path.to_owned()));
+                            }
+                        }
+                    } else if !manifest.starts_with("/src/") {
+                        built.cargo_boundary = true;
+                    }
+                    let kinds = msg["target"]["kind"].as_array().context("missing Cargo kind")?;
+                    if kinds.is_empty() || kinds.iter().any(|k| !matches!(k.as_str(), Some("lib"|"rlib"))) {
+                        built.cargo_boundary = true;
+                    }
+                }
                 built.cargo_units += 1;
                 if !msg["manifest_path"].as_str().is_some_and(|m| m.starts_with("/src/")) ||
                     msg["target"]["kind"][0] == "custom-build" { continue; }
+                built.inventory.insert(Blob::of(&(&msg["manifest_path"], &msg["target"],
+                    &msg["features"], &msg["profile"], &msg["filenames"], &msg["executable"]))?);
                 if let Some(exe) = msg["executable"].as_str() {
                     ensure!(exe.starts_with("/target/"), "unexpected executable path");
                     if msg["profile"]["test"] == true { tests.insert(exe.to_owned()); }

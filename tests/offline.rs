@@ -25,7 +25,7 @@ fn trial(root: &Path, case: &str, role: &str, expected: &str) -> Result<Value> {
     let stdout = String::from_utf8_lossy(&result.stdout);
     if expected == "failed" {
         ensure!(result.status.code()==Some(1) && !stdout.contains("test sum ..."), "refusal executed a test");
-    } else if matches!(case,"fail"|"leaf") {
+    } else if matches!(case,"fail"|"leaf"|"vendor-leaf"|"dynamic-leaf"|"macro-leaf") {
         ensure!(result.status.code()==Some(101) && stdout.contains("test sum ... FAILED"), "no fresh failure");
     } else {
         ensure!(result.status.success() && stdout.contains("test sum ... ok"), "no fresh pass");
@@ -35,10 +35,130 @@ fn trial(root: &Path, case: &str, role: &str, expected: &str) -> Result<Value> {
                 stats["launched"] == 1 && stats["storage"]["lookup_attempts"] == 1 && stats["storage"]["read_attempts"] == 2 &&
                 stats["storage"]["object_reads"] == 2 && stats["storage"]["cas_upload_bytes"] == 0,
                 "hit was not a single final lookup, manifest and executable");
-        ensure!(stats["storage"]["cas_download_bytes"] == stats["manifest_bytes"].as_u64().unwrap()
-                + stats["payload_bytes"].as_u64().unwrap(), "wrong hit payload bytes");
+        let payload = stats["payload_bytes"].as_u64().context("missing payload size")?;
+        let manifest = stats["manifest_bytes"].as_u64().context("missing manifest size")?;
+        ensure!(stats["storage"]["cas_download_bytes"] == manifest + payload &&
+                stats["storage"]["transfer_read_bytes"] == manifest + payload &&
+                stats["storage"]["transfer_write_bytes"] == payload, "unexpected local object I/O");
+        ensure!(stats["materialize_io"]["read_bytes"] == 0 && stats["materialize_io"]["written_bytes"] == 0 &&
+                stats["materialize_io"]["moved_files"] == 1, "single verified test executable should move, not copy");
     }
     Ok(stats)
+}
+
+// Separate processes, real workspace recipe and disk counters. The only authority for
+// the expected document remains AC/CAS, even when the payload is already present.
+#[test]
+#[ignore = "requires isolated Linux ARM64 runner with the verified pilot SDK mounted"]
+fn warm_output_workspace_and_fresh_failed_verdict() -> Result<()> {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let tmp = tempfile::tempdir_in("/var/tmp")?;
+    let root = tmp.path();
+    fs::set_permissions(root, fs::Permissions::from_mode(0o700))?;
+    let store = root.join("store");
+    fs::create_dir(&store)?;
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o700))?;
+    let src = root.join("source");
+    fixture::fixture(&src, "base")?;
+    let run = |role: &str, args: &[&str], code: i32| -> Result<Value> {
+        let output = Command::new(env!("CARGO_BIN_EXE_cargo-kiri")).current_dir("/").env_clear()
+            .env("KIRI_PROOF_SOURCE", &src).env("KIRI_PROOF_ROLE", role)
+            .env("KIRI_PROOF_CACHE", &store).env("KIRI_PROOF_SDK", std::env::var("KIRI_PROOF_SDK")?)
+            .args(args).output()?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let metrics = stderr.lines().rev().find_map(|s| s.strip_prefix("KIRI ")).context("missing metrics")?;
+        println!("{role} {metrics}");
+        ensure!(output.status.code() == Some(code), "unexpected exit: {metrics}");
+        if code == 101 { ensure!(String::from_utf8_lossy(&output.stdout).contains("test sum ... FAILED"), "not a fresh failure"); }
+        Ok(serde_json::from_str(metrics)?)
+    };
+    let dest = root.join("retained");
+    let d = dest.to_str().unwrap();
+    let cold = run("writer", &["build", "--workspace", "--kiri-retain-out", d], 0)?;
+    let token = cold["retain_receipt"].as_str().context("missing receipt")?;
+    let reuse = ["build", "--workspace", "--kiri-reuse-out", d, token];
+    let hit = run("reader", &reuse, 0)?;
+    let n = hit["payload_bytes"].as_u64().unwrap();
+    ensure!(n > 0 && hit["recipe"] == cold["recipe"] && hit["manifest"] == cold["manifest"] &&
+        hit["outcome"] == "hit" && hit["compiles"] == 0 && hit["requested_bytes"] == 0 &&
+        hit["warm_io"]["cas_payload_bytes_avoided"] == n && hit["warm_io"]["payload_verified_bytes"].as_u64().unwrap() >= n &&
+        hit["warm_io"]["payload_verified_bytes"] == hit["warm_io"]["io"]["read_bytes"] &&
+        hit["warm_io"]["inventory_verified_bytes"] == hit["manifest_bytes"] &&
+        hit["warm_io"]["io"]["written_bytes"] == 0 && hit["warm_io"]["io"]["cloned_files"] == 0 && hit["export_io"].is_null() &&
+        hit["storage"]["lookup_attempts"] == 1 && hit["storage"]["object_reads"] == 1 &&
+        hit["storage"]["cas_download_bytes"] == hit["manifest_bytes"] && hit["storage"]["cas_upload_bytes"] == 0, "misreported warm I/O");
+    run("reader", &["build", "--workspace", "--kiri-out", d], 1)?; // ordinary export never replaces
+    run("reader", &["build", "--workspace", "--kiri-retain-out", d], 1)?;
+    let foreign = root.join("ordinary");
+    let f = foreign.to_str().unwrap();
+    run("reader", &["build", "--workspace", "--kiri-out", f], 0)?;
+    run("reader", &["build", "--workspace", "--kiri-reuse-out", f, token], 1)?;
+
+    let doc: Value = serde_json::from_slice(&fs::read(dest.join("inventory.json"))?)?;
+    let name = doc["manifest"]["outputs"].as_object().unwrap().keys().find(|k| k.starts_with("target/")).unwrap();
+    let p = dest.join(name);
+    let original = fs::read(&p)?;
+    let mode = p.metadata()?.permissions();
+    let mtime = p.metadata()?.modified()?;
+    fs::set_permissions(&p, fs::Permissions::from_mode(0o600))?;
+    let mut changed = original.clone(); changed[0] ^= 1;
+    fs::write(&p, changed)?;
+    fs::File::open(&p)?.set_modified(mtime)?;
+    fs::set_permissions(&p, mode.clone())?;
+    run("reader", &reuse, 1)?; // same length, mode, mtime and inode
+    fs::remove_file(&p)?;
+    run("reader", &reuse, 1)?; // missing one member of a formerly complete tree
+    fs::write(&p, &original[..1])?;
+    fs::set_permissions(&p, mode.clone())?;
+    run("reader", &reuse, 1)?;
+    fs::remove_file(&p)?;
+    symlink(foreign.join(name), &p)?;
+    run("reader", &reuse, 1)?;
+    fs::remove_file(&p)?; fs::write(&p, original)?; fs::set_permissions(&p, mode)?;
+    fs::write(dest.join("extra"), b"not inventoried")?;
+    run("reader", &reuse, 1)?;
+    fs::remove_file(dest.join("extra"))?;
+    run("reader", &reuse, 0)?;
+
+    fs::remove_dir_all(&src)?; fixture::fixture(&src, "fail")?;
+    let miss = run("reader", &reuse, 1)?;
+    ensure!(miss["reason"] == "cache miss on read-only runner; no compilation", "reader reused on recipe miss");
+    let other = root.join("edited");
+    let edited = run("writer", &["build", "--workspace", "--kiri-out", other.to_str().unwrap()], 0)?;
+    ensure!(edited["recipe"] != cold["recipe"], "edit not observed");
+    run("reader", &reuse, 1)?; // even a valid AC hit for a different recipe isn't this receipt
+    let test = root.join("retained-failure"); let test = test.to_str().unwrap();
+    let failed = run("writer", &["test", "-p", "app", "--lib", "--kiri-retain-out", test], 101)?;
+    let fresh = run("reader", &["test", "-p", "app", "--lib", "--kiri-reuse-out", test,
+        failed["retain_receipt"].as_str().unwrap()], 101)?;
+    ensure!(fresh["launched"] == 1 && fresh["passed"] == false && fresh["compiles"] == 0 &&
+        fresh["storage"]["object_reads"] == 1 && fresh["warm_io"]["payload_verified_bytes"] == fresh["payload_bytes"], "test verdict not fresh");
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires isolated Linux ARM64 runner with the verified pilot SDK mounted"]
+fn app_only_edit_reuses_both_libraries() -> Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    let tmp = tempfile::tempdir_in("/var/tmp")?;
+    let root = tmp.path();
+    fs::DirBuilder::new().mode(0o700).create(root.join("store"))?;
+    let base = trial(root, "base", "writer", "published")?;
+    // Only app/src/lib.rs changes: expect 8 instead of 7. A stale test would pass.
+    let control = trial(root, "fail", "writer", "uncached-cargo")?;
+    ensure!(control["compiles"] == 3, "unexpected fresh Cargo baseline");
+    let miss = trial(root, "fail", "reader", "failed")?;
+    ensure!(miss["reason"] == "reader-cache-miss" ||
+            miss["reason"] == "cache miss on read-only runner; no compilation", "not a cache miss");
+    let edited = trial(root, "fail", "writer", "published")?;
+    ensure!(edited["recipe"] != base["recipe"] && edited["manifest"] != base["manifest"] &&
+            edited["compiles"] == 1 && edited["unit_reads"] == 2 && edited["launched"] == 1,
+            "expected one application compilation and two reused libraries");
+    let hit = trial(root, "fail", "reader", "hit")?;
+    ensure!(hit["manifest"] == edited["manifest"], "wrong edited program");
+    ensure!(trial(root, "base", "reader", "hit")?["manifest"] == base["manifest"],
+            "original revision lost after edit");
+    Ok(())
 }
 
 #[test]
@@ -95,5 +215,50 @@ fn cold_hit_leaf_failure_and_integrity() -> Result<()> {
     trial(root,"base","reader","failed")?;
     fs::write(&manifest,bytes)?;
     trial(root,"base","reader","hit")?;
+    Ok(())
+}
+
+
+#[test]
+#[ignore = "requires verified mounted ARM64 SDK with vendored itoa 1.0.19"]
+fn locked_vendor_and_dynamic_boundaries() -> Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    for (base, leaf, missing, dynamic) in [
+        ("vendor-base", "vendor-leaf", "vendor-missing", false),
+        ("dynamic-base", "dynamic-leaf", "dynamic-missing", true),
+        ("macro-base", "macro-leaf", "macro-missing", true),
+    ] {
+        let tmp = tempfile::tempdir_in("/var/tmp")?;
+        let root = tmp.path();
+        fs::DirBuilder::new().mode(0o700).create(root.join("store"))?;
+        let control = trial(root,base,"writer","uncached-cargo")?;
+        let cold = trial(root,base,"writer","published")?;
+        ensure!(cold["cargo_boundary"] == dynamic && cold["inventory"] == control["inventory"],
+                "wrong capture boundary or Cargo inventory");
+        let hit = trial(root,base,"reader","hit")?;
+        ensure!(hit["manifest"] == cold["manifest"], "different base artifact");
+        let changed = trial(root,leaf,"writer","uncached-cargo")?;
+        ensure!(trial(root,leaf,"reader","failed")?["reason"] == "cache miss on read-only runner; no compilation",
+                "changed input must miss, not fail setup");
+        let edit = trial(root,leaf,"writer","published")?;
+        ensure!(edit["recipe"] != cold["recipe"] && edit["manifest"] != cold["manifest"] &&
+                edit["inventory"] == changed["inventory"] && edit["cargo_boundary"] == dynamic,
+                "stale artifact or wrong changed inventory");
+        if dynamic {
+            ensure!(edit["unit_reads"] == 0 && edit["storage"]["lookup_attempts"] == 2,
+                    "dynamic build must not consume unit actions");
+        } else {
+            ensure!(cold["compiles"] == 8 && edit["compiles"] == 2 && edit["unit_reads"] == 2,
+                    "expected four capture + four replay, then rebuild left and app only");
+            trial(root,"vendor-bad-lock","reader","failed")?;
+            trial(root,"vendor-bad-lock","writer","failed")?;
+        }
+        let hit = trial(root,leaf,"reader","hit")?;
+        ensure!(edit["manifest"] == hit["manifest"], "different changed artifact");
+        ensure!(trial(root,missing,"reader","failed")?["reason"] == "cache miss on read-only runner; no compilation",
+                "missing input must invalidate the result");
+        trial(root,missing,"writer","failed")?;
+        trial(root,base,"reader","hit")?;
+    }
     Ok(())
 }
