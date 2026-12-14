@@ -98,7 +98,7 @@ fn static_archive(bytes: &[u8]) -> Result<()> {
         let (body, next) = tail
             .split_at_checked(size)
             .context("truncated archive member")?;
-        rest = if size % 2 == 0 {
+        rest = if size.is_multiple_of(2) {
             next
         } else {
             next.strip_prefix(b"\n")
