@@ -16,7 +16,7 @@ pub struct Request {
     pub units: bool,
     #[serde(skip_serializing_if="Option::is_none")]
     pub git: Option<crate::vendor::Git>,
-    pub filter: Vec<String>,
+    #[serde(skip)] pub filter: Vec<String>,
     #[serde(skip)] pub output: Option<PathBuf>,
     #[serde(skip)] pub warm: Option<crate::warm::Output>,
     #[serde(skip)] pub control: bool,
@@ -100,10 +100,10 @@ impl Launch {
         ensure!(self.env.keys().all(|k| allowed(k)), "unexpected test environment");
         Ok(())
     }
-    pub async fn run(&self, policy: &Policy, work: &Path) -> Result<bool> {
+    pub async fn run(&self, policy: &Policy, work: &Path, filter: &[String]) -> Result<bool> {
         self.validate()?;
         let mut command = sandbox(policy, work, &self.cwd, false, &self.env)?;
-        Ok(command.args(&self.args).status().await?.success())
+        Ok(command.args(&self.args).args(filter).status().await?.success())
     }
 }
 
@@ -203,6 +203,7 @@ pub struct Built {
     pub probes: usize,
     pub cargo_units: usize,
     pub inventory: BTreeSet<Blob>,
+    pub build_targets: Vec<Value>,
     pub omitted_bytes: u64,
 }
 
@@ -221,7 +222,7 @@ pub async fn compile(p: &Policy, work: &Path, request: &Request) -> Result<Built
         ensure!(!request.units, "Git source in unit mode");
         for setting in &git.config { command.arg("--config").arg(setting); }
     }
-    if !request.filter.is_empty() { command.arg("--").args(&request.filter); }
+    if request.control && !request.filter.is_empty() { command.arg("--").args(&request.filter); }
     let mut child = command.stdout(Stdio::piped()).spawn()?;
     let mut pipe = BufReader::new(child.stdout.take().context("Cargo stdout")?).lines();
     let mut built = Built::default();
@@ -275,6 +276,14 @@ pub async fn compile(p: &Policy, work: &Path, request: &Request) -> Result<Built
                     if request.op == "test" { built.files.insert(exe[1..].into()); }
                 }
                 if request.op == "build" {
+                    // Preserve Cargo's full role, feature set and effective profile,
+                    // not the opaque digest of our internal per-unit identity.
+                    built.build_targets.push(serde_json::json!({
+                        "manifest":msg["manifest_path"], "name":msg["target"]["name"],
+                        "kind":msg["target"]["kind"], "crate_types":msg["target"]["crate_types"],
+                        "features":msg["features"], "profile":msg["profile"],
+                        "files":msg["filenames"], "exe":msg["executable"],
+                    }));
                     for raw in msg["filenames"].as_array().context("Cargo filenames")? {
                         let path = raw.as_str().context("Cargo output")?;
                         ensure!(path.starts_with("/target/"), "unexpected build output");
@@ -322,6 +331,17 @@ pub fn hash_outputs(work: &Path, names: &BTreeSet<String>) -> Result<BTreeMap<St
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn listing_and_running_share_the_compilation_but_not_runtime_arguments() -> Result<()> {
+        let tests = parse("test --workspace --tests")?;
+        let list = parse("test --workspace --tests -- --list --format terse")?;
+        assert_eq!(Blob::of(&tests)?,Blob::of(&list)?);
+        assert_ne!(tests.filter,list.filter);
+        assert!(!allowed("CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER"));
+        assert!(!allowed("CARGO_MAKEFLAGS"));
+        assert!(allowed("CARGO_BIN_EXE_example"));
+        Ok(())
+    }
     fn parse(line: &str) -> Result<Request> { Request::parse(line.split_whitespace().map(str::to_string).collect()) }
     #[test]
     fn reject_unknown_execution_and_doctest_policy() {

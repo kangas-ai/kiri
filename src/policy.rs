@@ -59,18 +59,49 @@ fn trusted(file: &str) -> Result<Vec<u8>> {
     cargo_kiri::auth::operator_file(Path::new(ROOT), file)
 }
 
+#[cfg(feature="offline-proof")]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OfflineStamp {
+    commit: String,
+    epoch: u64,
+    jobs: usize,
+    #[serde(default)] generated_dirs: Vec<String>,
+    #[serde(default)] commit_env: Option<String>,
+}
+
+#[cfg(feature="offline-proof")]
+fn offline_stamp() -> Result<OfflineStamp> {
+    let Some(name) = std::env::var_os("KIRI_PROOF_POLICY") else {
+        return Ok(OfflineStamp { commit: "0".repeat(40), epoch: 1700000000, jobs: 3,
+                                 generated_dirs: vec![], commit_env: None });
+    };
+    // Provision separately from source. Do not accept secrets, endpoints or keys.
+    let path = PathBuf::from(name);
+    ensure!(path.is_absolute() && path.canonicalize()? == path, "offline policy alias");
+    for node in path.ancestors() {
+        let meta = node.symlink_metadata()?;
+        ensure!(meta.uid() == 0 && meta.mode() & 0o022 == 0, "untrusted offline policy");
+    }
+    let meta = path.metadata()?;
+    ensure!(meta.is_file() && meta.len() < 128 * 1024, "bad offline policy");
+    Ok(serde_json::from_slice(&fs::read(path)?)?)
+}
+
 impl Policy {
     pub fn load() -> Result<Self> {
         ensure!(cfg!(all(target_os="linux", target_arch="aarch64")) && unsafe { libc::geteuid() } != 0,
                 "requires unprivileged Linux/aarch64");
         #[cfg(feature="offline-proof")]
+        let stamp = offline_stamp()?;
+        #[cfg(feature="offline-proof")]
         let p = Self {
             source: std::env::var("KIRI_PROOF_SOURCE")?.into(),
-            commit: "0".repeat(40), epoch: 1700000000,
+            commit: stamp.commit, epoch: stamp.epoch,
             sdk_sha256: std::env::var("KIRI_PROOF_SDK")?,
-            scope: "offline/cargo-demand".into(), generated_dirs: vec![], commit_env: None,
+            scope: "offline/cargo-demand".into(), generated_dirs: stamp.generated_dirs, commit_env: stamp.commit_env,
             role: std::env::var("KIRI_PROOF_ROLE")?,
-            endpoint:String::new(),domain:String::new(),jobs:3,comparison:None,
+            endpoint:String::new(),domain:String::new(),jobs:stamp.jobs,comparison:None,
         };
         #[cfg(not(feature="offline-proof"))]
         let p: Self = serde_json::from_slice(&trusted("policy.json")?)?;

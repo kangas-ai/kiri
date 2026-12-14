@@ -6,6 +6,9 @@ use std::{fs, path::Path, process::{Command, Stdio}};
 #[path = "common/fixture.rs"] mod fixture;
 
 fn trial(root: &Path, case: &str, role: &str, expected: &str) -> Result<Value> {
+    run(root,case,role,expected,false)
+}
+fn run(root: &Path, case: &str, role: &str, expected: &str, listing: bool) -> Result<Value> {
     let input = tempfile::tempdir_in(root)?;
     let src = input.path().join("source");
     fixture::fixture(&src,case)?;
@@ -16,6 +19,7 @@ fn trial(root: &Path, case: &str, role: &str, expected: &str) -> Result<Value> {
         .env("KIRI_PROOF_SDK",std::env::var("KIRI_PROOF_SDK")?)
         .args(["kiri","test","--kiri-units","-p","app","--lib"]);
     if expected == "uncached-cargo" { cmd.arg("--kiri-control"); }
+    if listing { cmd.args(["--","--list","--format","terse"]); }
     let result = cmd.output()?;
     let stderr = String::from_utf8_lossy(&result.stderr);
     let last = stderr.lines().rev().find_map(|s|s.strip_prefix("KIRI ")).context("missing Kiri metrics")?;
@@ -25,6 +29,8 @@ fn trial(root: &Path, case: &str, role: &str, expected: &str) -> Result<Value> {
     let stdout = String::from_utf8_lossy(&result.stdout);
     if expected == "failed" {
         ensure!(result.status.code()==Some(1) && !stdout.contains("test sum ..."), "refusal executed a test");
+    } else if listing {
+        ensure!(result.status.success() && stdout.lines().any(|s|s == "sum: test") && !stdout.contains("test sum ..."), "inventory replay executed the test");
     } else if matches!(case,"fail"|"leaf"|"vendor-leaf"|"dynamic-leaf"|"macro-leaf") {
         ensure!(result.status.code()==Some(101) && stdout.contains("test sum ... FAILED"), "no fresh failure");
     } else {
@@ -122,7 +128,7 @@ fn warm_output_workspace_and_fresh_failed_verdict() -> Result<()> {
 
     fs::remove_dir_all(&src)?; fixture::fixture(&src, "fail")?;
     let miss = run("reader", &reuse, 1)?;
-    ensure!(miss["reason"] == "cache miss on read-only runner; no compilation", "reader reused on recipe miss");
+    ensure!(miss["reason"] == "reader-cache-miss", "reader reused on recipe miss");
     let other = root.join("edited");
     let edited = run("writer", &["build", "--workspace", "--kiri-out", other.to_str().unwrap()], 0)?;
     ensure!(edited["recipe"] != cold["recipe"], "edit not observed");
@@ -148,8 +154,8 @@ fn app_only_edit_reuses_both_libraries() -> Result<()> {
     let control = trial(root, "fail", "writer", "uncached-cargo")?;
     ensure!(control["compiles"] == 3, "unexpected fresh Cargo baseline");
     let miss = trial(root, "fail", "reader", "failed")?;
-    ensure!(miss["reason"] == "reader-cache-miss" ||
-            miss["reason"] == "cache miss on read-only runner; no compilation", "not a cache miss");
+    ensure!(
+            miss["reason"] == "reader-cache-miss", "not a cache miss");
     let edited = trial(root, "fail", "writer", "published")?;
     ensure!(edited["recipe"] != base["recipe"] && edited["manifest"] != base["manifest"] &&
             edited["compiles"] == 1 && edited["unit_reads"] == 2 && edited["launched"] == 1,
@@ -188,7 +194,9 @@ fn cold_hit_leaf_failure_and_integrity() -> Result<()> {
     let ac = store.join(format!("ac-{}",hit["recipe"]["hash"].as_str().unwrap()));
     for from in [&ac,&manifest,&payload] { fs::copy(from,only.join(from.file_name().unwrap()))?; }
     ensure!(fs::read_dir(&store)?.count() > 3 && fs::read_dir(&only)?.count() == 3, "not pruned");
+    let inventory = run(pruned.path(),"base","reader","hit",true)?;
     let final_only = trial(pruned.path(),"base","reader","hit")?;
+    ensure!(inventory["inventory"] == final_only["inventory"] && inventory["recipe"] == final_only["recipe"], "listing used a distinct Cargo compilation");
     ensure!(final_only["manifest"] == cold["manifest"], "different final artifact");
     trial(root,"leaf","writer","uncached-cargo")?;
     trial(root,"leaf","reader","failed")?;
@@ -238,7 +246,7 @@ fn locked_vendor_and_dynamic_boundaries() -> Result<()> {
         let hit = trial(root,base,"reader","hit")?;
         ensure!(hit["manifest"] == cold["manifest"], "different base artifact");
         let changed = trial(root,leaf,"writer","uncached-cargo")?;
-        ensure!(trial(root,leaf,"reader","failed")?["reason"] == "cache miss on read-only runner; no compilation",
+        ensure!(trial(root,leaf,"reader","failed")?["reason"] == "reader-cache-miss",
                 "changed input must miss, not fail setup");
         let edit = trial(root,leaf,"writer","published")?;
         ensure!(edit["recipe"] != cold["recipe"] && edit["manifest"] != cold["manifest"] &&
@@ -255,7 +263,7 @@ fn locked_vendor_and_dynamic_boundaries() -> Result<()> {
         }
         let hit = trial(root,leaf,"reader","hit")?;
         ensure!(edit["manifest"] == hit["manifest"], "different changed artifact");
-        ensure!(trial(root,missing,"reader","failed")?["reason"] == "cache miss on read-only runner; no compilation",
+        ensure!(trial(root,missing,"reader","failed")?["reason"] == "reader-cache-miss",
                 "missing input must invalidate the result");
         trial(root,missing,"writer","failed")?;
         trial(root,base,"reader","hit")?;

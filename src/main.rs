@@ -1,3 +1,4 @@
+#![recursion_limit = "256"]
 //! Cargo-native local execution with storage-only REAPI. Experimental, no cutover.
 mod cargo;
 mod checkout;
@@ -49,6 +50,7 @@ struct Meta {
     cargo_units: usize,
     cargo_boundary: bool,
     inventory: Blob,
+    build_targets: Vec<serde_json::Value>,
     omitted_bytes: u64,
 }
 
@@ -107,7 +109,9 @@ fn make_document(work: &Path, built: Built, recipe: Blob, execution: Blob) -> Re
     for name in outputs.keys() {
         if work.join(name).metadata()?.mode() & 0o111 != 0 { executable.insert(name.clone()); }
     }
-    let meta = Meta { launch: built.launch, diagnostics: built.diagnostics, executable,
+    let mut build_targets = built.build_targets;
+    build_targets.sort_by_cached_key(|row| row.to_string());
+    let meta = Meta { build_targets, launch: built.launch, diagnostics: built.diagnostics, executable,
         cargo_units: built.cargo_units, cargo_boundary: built.cargo_boundary,
         inventory: Blob::of(&built.inventory)?, omitted_bytes: built.omitted_bytes };
     outputs.insert(META.into(), Blob::of(&meta)?);
@@ -185,6 +189,16 @@ async fn run(start: Instant) -> Result<bool> {
     let platform = Blob::of(&("kiri-cargo-v2", &policy.scope, &policy.sdk_sha256, &policy.commit,
             policy.epoch, policy.jobs, &policy.generated_dirs, &policy.commit_env, &kernel, &bwrap, &driver))?;
     let input = Blob::of(&(&platform, &source, &req))?;
+    #[cfg(feature="offline-proof")]
+    let contract = if req.op == "build" {
+        let files: Vec<_> = source.iter().filter(|(_, (mode,_))| *mode != 0o40755)
+            .map(|(name,(mode,b))| (name,mode,b.size,&b.hash)).collect();
+        Some(json!({"commit":policy.commit,"epoch":policy.epoch,"sdk":policy.sdk_sha256,
+            "source":Blob::of(&files)?.hash,"jobs":policy.jobs,"cwd":req.cwd,"op":req.op,
+            "flags":req.flags,"generated_dirs":policy.generated_dirs,"commit_env":policy.commit_env}))
+    } else { None };
+    #[cfg(not(feature="offline-proof"))]
+    let contract: Option<serde_json::Value> = None;
     let graph = Graph::from([(ACTION.into(), Action { inputs: input, deps: vec![] })]);
     let mut plan = Plan::new(graph, vec![Need::new(ACTION, META)])?;
     let recipe = plan.recipe(ACTION).clone();
@@ -199,11 +213,11 @@ async fn run(start: Instant) -> Result<bool> {
         let compiles = built.compiles;
         let probes = built.probes;
         if let Some(dest) = req.output.as_ref() {
-            let doc = make_document(work, built, recipe.clone(), recipe)?;
+            let doc = make_document(work, built, recipe.clone(), recipe.clone())?;
             export(work, dest, &doc)?;
         }
         eprintln!("KIRI {}", json!({"outcome":"uncached-cargo", "compiles":compiles, "probes":probes,
-            "cargo_units":units, "inventory":inventory, "passed":passed, "prep_ms":prep_ms, "total_ms":start.elapsed().as_millis()}));
+            "cargo_units":units, "inventory":inventory, "recipe":recipe, "passed":passed, "prep_ms":prep_ms, "total_ms":start.elapsed().as_millis()}));
         return Ok(passed);
     }
     let remote = policy.remote().await?;
@@ -241,7 +255,7 @@ async fn run(start: Instant) -> Result<bool> {
         }
         (doc, digest.clone(), 0, 0)
     } else {
-        ensure!(policy.writer(), "cache miss on read-only runner; no compilation");
+        ensure!(policy.writer(), "reader-cache-miss");
         ensure!(!matches!(&req.warm, Some(warm::Output::Reuse(..))), "retained output needs a current AC hit");
         plan.observe(ACTION, None)?;
         let Some(Work::Build(_,execution)) = plan.ready(1)?.pop() else { bail!("expected Cargo work") };
@@ -287,7 +301,7 @@ async fn run(start: Instant) -> Result<bool> {
     let mut success = true;
     for launch in &doc.meta.launch {
         launched += 1;
-        if !launch.run(&policy, work).await? { success = false; break; }
+        if !launch.run(&policy, work, &req.filter).await? { success = false; break; }
     }
     let (export_io, receipt) = if let Some(warm::Output::Create(dest)) = &req.warm {
         let (io, token) = export_tree(work, dest, &doc, Some(&record))?;
@@ -298,9 +312,10 @@ async fn run(start: Instant) -> Result<bool> {
     if explain {
         eprintln!("Kiri: {launched} fresh harness launches; success={success}; elapsed {} ms.", start.elapsed().as_millis());
     }
-    let requested: u64 = doc.destinations(&objects).keys().map(|b| b.size).sum();
+    let payloads = doc.destinations(&objects);
+    let requested: u64 = payloads.keys().map(|b| b.size).sum();
     eprintln!("KIRI {}", json!({"outcome":if hit.is_some() {"hit"} else {"published"},
-        "recipe":recipe, "manifest":record, "compiles":compiles, "probes":probes,
+        "contract":contract, "role":policy.role, "payload_objects":payloads.len(), "recipe":recipe, "manifest":record, "compiles":compiles, "probes":probes,
         "cargo_boundary":doc.meta.cargo_boundary, "cargo_units":doc.meta.cargo_units, "inventory":doc.meta.inventory,
         "harnesses":doc.meta.launch.len(), "launched":launched,
         "passed":success, "prep_ms":prep_ms, "lookup_ms":lookup_ms, "usable_ms":usable_ms,

@@ -37,7 +37,7 @@ fn document(names: &[&str], key: &Blob) -> Document {
     Document { manifest: Manifest { recipe: key.clone(), execution: key.clone(),
         outputs: names.iter().map(|n|(n.to_string(),key.clone())).collect() },
         meta: Meta { launch: vec![], diagnostics: vec![], executable: BTreeSet::new(), cargo_units:1,
-            cargo_boundary: false, inventory: Blob::bytes(b"fixture"), omitted_bytes:0 } }
+            cargo_boundary: false, build_targets: vec![], inventory: Blob::bytes(b"fixture"), omitted_bytes:0 } }
 }
 
 #[tokio::test]
