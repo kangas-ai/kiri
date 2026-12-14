@@ -55,15 +55,37 @@ if trial "$work/missing-cache" > "$work/missing" 2>&1; then
 fi
 grep -F 'cannot launch x86_64-w64-mingw32-gcc' "$work/missing" || { cat "$work/missing" >&2; exit 1; }
 [[ -z $(find "$work/missing-cache" -type f \( -name byo-cross -o -name '*.exe' \) -print -quit) ]]
-# This exact runner table is inactive for native Linux in the companion trial,
-# but active when WASI is selected. Refuse at admission, not later for lack of std.
+# Same runner table as the companion native-inactive oracle. Here the table
+# matches the actual build target; Cargo builds but must never launch its runner.
+mkdir -p "$work/wasi-project"/{src,.cargo} "$work/wasi-cache" "$work/refused-cache"
+cp Cargo.toml Cargo.lock "$work/wasi-project/"
+cd "$work/wasi-project"
 printf '%s\n' '[target.wasm32-wasip1]' "runner='./probe-runner'" > .cargo/config.toml
-mkdir "$work/wasi-cache"
+printf '%s\n' '#!/bin/sh' 'touch "$HOME/runner-launched"' 'exit 91' > probe-runner
+chmod 700 probe-runner
+printf '%s\n' 'fn main() { assert_ne!(std::env::var("HOST"), std::env::var("TARGET")); println!("cargo:rustc-env=HOST_SCRIPT=ran"); }' > build.rs
+printf '%s\n' 'fn main() { println!("{}", env!("HOST_SCRIPT")); }' > src/main.rs
 toolpath="$bin:$work/cli:/usr/bin:/bin"
-status=0
-clean cargo kiri local --cargo-owned "$work/wasi-cache" build --target wasm32-wasip1 > "$work/wasi" 2>&1 || status=$?
-[[ $status == 1 && -z $(find "$work/wasi-cache" -mindepth 1 -print -quit) ]]
-grep -F 'unsupported root Cargo config' "$work/wasi" || { cat "$work/wasi" >&2; exit 1; }
+wasi=wasm32-wasip1
+clean cargo build --locked --offline --release --target "$wasi" --target-dir "$work/wasi-control"
+wasi_build() { clean cargo kiri local --cargo-owned "$work/wasi-cache" build --release --target "$wasi" --verbose; }
+wasi_build 2>&1 | tee "$work/wasi-cold"
+wasidir=$(sed -n 's/^KIRI local cargo-owned cold target="\([^"]*\)"$/\1/p' "$work/wasi-cold")
+[[ $wasidir == "$work/wasi-cache/"* ]]
+module="$wasi/release/byo-cross.wasm"
+cmp "$work/wasi-control/$module" "$wasidir/$module"
+[[ $(od -An -tx1 -N4 "$wasidir/$module" | tr -d ' \n') == 0061736d ]]
+wasi_build 2>&1 | tee "$work/wasi-repeat"
+grep -Fxq "KIRI local cargo-owned retained target=\"$wasidir\"" "$work/wasi-repeat"
+grep -Eq '^[[:space:]]*Fresh byo-cross v0\.1\.0([[:space:]]|$)' "$work/wasi-repeat"
+cmp "$work/wasi-control/$module" "$wasidir/$module"
+for op in run test; do
+  status=0
+  clean cargo kiri local --cargo-owned "$work/refused-cache" "$op" --target "$wasi" > "$work/refused" 2>&1 || status=$?
+  [[ $status == 1 ]]
+  grep -F 'unsupported local operation or option' "$work/refused"
+done
+[[ ! -e $work/home/runner-launched && -z $(find "$work/refused-cache" -mindepth 1 -print -quit) ]]
 cd "$out"
 for exe in cargo-{old,new}.exe kiri-{old,new}.exe; do
   x86_64-w64-mingw32-objdump -f "$exe" | grep 'file format pei-x86-64'

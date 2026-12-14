@@ -665,7 +665,7 @@ mod selector_tests {
     }
 
     #[test]
-    fn cross_config_is_only_the_selected_targets_driver() {
+    fn cross_build_config_bounds_selected_driver_and_unused_runner() {
         let triple = "x86_64-pc-windows-gnu";
         let valid = |selector, options: &str, target| {
             let text = format!("[target.{selector}]\n{options}");
@@ -676,7 +676,20 @@ mod selector_tests {
         assert!(!valid(triple, driver, None));
         assert!(!valid("other-unknown-gnu", driver, Some(triple)));
         for options in [
-            "runner='true'",
+            "runner='probe-runner'",
+            "runner='./probe-runner'",
+            "linker='gcc'\nrunner=['probe-runner']",
+        ] {
+            assert!(valid(triple, options, Some(triple)), "{options}");
+            assert!(!valid(triple, options, None));
+            assert!(!valid(triple, options, Some("another-unknown-gnu")));
+        }
+        for options in [
+            "runner=''",
+            "runner='../probe'",
+            "runner='sh -c whoami'",
+            "runner=['sh','-c','true']",
+            "runner={command='probe'}",
             "linker='/bin/sh'",
             "linker='sh'",
             "linker='gcc -v'",
@@ -684,7 +697,7 @@ mod selector_tests {
             "linker='a;sh-gcc'",
             "rustflags=['-o','outside']",
             "linker='clang'\n[build]\ntarget-dir='outside'",
-            "linker='gcc'\nrunner='true'",
+            "runner='probe-runner'\nrustflags=[]",
         ] {
             assert!(!valid(triple, options, Some(triple)), "{options}");
         }
