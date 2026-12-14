@@ -92,6 +92,19 @@ struct Target {
     src_path: PathBuf,
 }
 
+// Only fixed eligibility labels may reach the selection line. Other errors (I/O,
+// deserialization, etc.) may carry private input and use a generic reason instead.
+#[derive(Debug)]
+struct Fallback(&'static str);
+
+impl std::fmt::Display for Fallback {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for Fallback {}
+
 // Hash only the manifest, lock and ordinary Rust inputs, never a checkout archive,
 // ignored credentials, raw environment or Cargo home. No Git/index dependency.
 fn sources(root: &Path, dir: &Path, files: &mut BTreeMap<PathBuf, Blob>) -> Result<()> {
@@ -107,7 +120,7 @@ fn sources(root: &Path, dir: &Path, files: &mut BTreeMap<PathBuf, Blob>) -> Resu
                     .unwrap()
                     .as_encoded_bytes()
                     .starts_with(b"."),
-            "nonstandard source"
+            Fallback("nonstandard-source")
         );
         if meta.is_dir() {
             sources(root, &path, files)?;
@@ -117,7 +130,7 @@ fn sources(root: &Path, dir: &Path, files: &mut BTreeMap<PathBuf, Blob>) -> Resu
                     && meta.nlink() == 1
                     && path.extension().is_some_and(|s| s == "rs")
                     && meta.len() <= 4 << 20,
-                "nonstandard source"
+                Fallback("nonstandard-source")
             );
             let text = fs::read_to_string(path.as_path())?;
             // External compile-time inputs are Cargo's job, not inferred from dep-info.
@@ -125,7 +138,7 @@ fn sources(root: &Path, dir: &Path, files: &mut BTreeMap<PathBuf, Blob>) -> Resu
                 !["include", "env!", "path", "macro_rules", "link_section"]
                     .iter()
                     .any(|token| text.contains(*token)),
-                "possible external input"
+                Fallback("external-input-marker")
             );
             files.insert(relative.to_owned(), Blob::bytes(text.as_bytes()));
         }
@@ -135,25 +148,35 @@ fn sources(root: &Path, dir: &Path, files: &mut BTreeMap<PathBuf, Blob>) -> Resu
 
 async fn identity(root: &Path) -> Result<String> {
     let manifest = root.join("Cargo.toml");
-    ensure!(manifest.symlink_metadata()?.is_file(), "not a package root");
+    ensure!(
+        manifest.symlink_metadata()?.is_file(),
+        Fallback("package-root")
+    );
     let metadata = host_tool("cargo")
         .args(["metadata", "--offline", "--format-version=1", "--no-deps"])
         .output()
         .await?;
-    ensure!(metadata.status.success(), "metadata unavailable");
+    ensure!(metadata.status.success(), Fallback("metadata-unavailable"));
     let workspace: Workspace = serde_json::from_slice(&metadata.stdout)?;
     ensure!(
         workspace.workspace_root == root && workspace.packages.len() == 1,
-        "workspace"
+        Fallback("workspace-layout")
     );
     let package = &workspace.packages[0];
+    ensure!(package.dependencies.is_empty(), Fallback("dependencies"));
+    ensure!(
+        !package
+            .targets
+            .iter()
+            .any(|target| target.kind.iter().any(|kind| kind == "custom-build")),
+        Fallback("build-script")
+    );
     let src = root.join("src");
     ensure!(
-        package.dependencies.is_empty()
-            && src.symlink_metadata()?.is_dir()
+        src.symlink_metadata()?.is_dir()
             && package.targets.iter().all(|t| t.src_path.starts_with(&src)
                 && t.kind.iter().all(|k| matches!(k.as_str(), "bin" | "lib"))),
-        "dynamic target"
+        Fallback("unsupported-target")
     );
     let mut files = BTreeMap::new();
     sources(root, &src, &mut files)?;
@@ -162,7 +185,7 @@ async fn identity(root: &Path) -> Result<String> {
             .src_path
             .strip_prefix(root)
             .is_ok_and(|path| files.contains_key(path))),
-        "nonstandard target"
+        Fallback("unsupported-target")
     );
     for name in ["Cargo.toml", "Cargo.lock"] {
         let path = root.join(name);
@@ -175,11 +198,14 @@ async fn identity(root: &Path) -> Result<String> {
                     .await?
                     .status
                     .success(),
-                "lock unavailable"
+                Fallback("lock-unavailable")
             );
         }
         let meta = path.symlink_metadata()?;
-        ensure!(meta.is_file() && meta.nlink() == 1, "aliased package input");
+        ensure!(
+            meta.is_file() && meta.nlink() == 1,
+            Fallback("aliased-package-input")
+        );
         files.insert(PathBuf::from(name), Blob::read(fs::File::open(path)?)?);
     }
     let version = |name: &'static str| async move {
@@ -224,7 +250,7 @@ pub async fn run(args: &[String]) -> Result<bool> {
     );
     configuration(&root)?;
     let mut scratch = None;
-    let (mode, target) = match identity(&root).await {
+    let target = match identity(&root).await {
         Ok(id) => {
             let target = cache.join(format!("host-v2-{id}"));
             let mode = match fs::DirBuilder::new().mode(0o700).create(&target) {
@@ -233,20 +259,24 @@ pub async fn run(args: &[String]) -> Result<bool> {
                 Err(e) => return Err(e.into()),
             };
             private(&target)?;
-            (mode, target)
+            eprintln!("KIRI local {mode} target={target:?}");
+            target
         }
-        Err(_) => {
+        Err(error) => {
+            let reason = error
+                .downcast_ref::<Fallback>()
+                .map_or("identity-unavailable", |r| r.0);
             let dir = tempfile::Builder::new()
                 .prefix("uncached-")
                 .tempdir_in(cache)?;
             let path = dir.path().to_owned();
             scratch = Some(dir);
-            ("uncached", path)
+            eprintln!("KIRI local uncached reason={reason} target={path:?}");
+            path
         }
     };
     // Always invoke Cargo, even for an existing target. Cargo validates fingerprints,
     // owns target locking and runs tests. A directory is not evidence of a hit.
-    eprintln!("KIRI local {mode} target={target:?}");
     let status = host_tool("cargo")
         .arg(op)
         .arg("--offline")
