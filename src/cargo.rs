@@ -20,6 +20,10 @@ pub struct Request {
     pub flags: Vec<String>,
     pub units: bool,
     pub no_run: bool,
+    #[serde(skip)]
+    pub no_fail_fast: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub nextest: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub git: Option<crate::vendor::Git>,
     #[serde(skip)]
@@ -53,6 +57,8 @@ impl Request {
             warm: None,
             units: false,
             no_run: false,
+            no_fail_fast: false,
+            nextest: false,
             control: false,
         };
         while let Some(arg) = it.next() {
@@ -77,12 +83,16 @@ impl Request {
                         }
                     }
                 }
+                "--kiri-nextest" if !out.nextest => out.nextest = true,
                 "--kiri-control" => out.control = true,
                 "--kiri-units" => out.units = true,
                 "--kiri-subdir" => {
                     let subdir = it.next().context("missing subdir")?;
                     safe(&subdir)?;
                     out.cwd = format!("/src/{subdir}");
+                }
+                "--no-fail-fast" if out.op == "test" && !out.no_fail_fast => {
+                    out.no_fail_fast = true
                 }
                 "--no-run" if out.op == "test" && !out.no_run => out.no_run = true,
                 "--" if out.op == "test" && !out.no_run => {
@@ -116,6 +126,9 @@ impl Request {
                 }
                 _ => bail!("unsupported Cargo option; use uncached Cargo"),
             }
+        }
+        if out.nextest {
+            crate::nextest::check_request(&out)?;
         }
         if out.no_run {
             ensure!(
@@ -169,6 +182,14 @@ pub struct Launch {
     pub env: BTreeMap<String, String>,
 }
 
+// bwrap uses exit 1 for setup failures. Only translate a verdict *inside*
+// the admitted sandbox. Leave shell exec failures and signal-like statuses fatal.
+const RUN_HARNESS: &str = r#""$@" && exit 0
+status=$?
+[ "$status" -lt 126 ] && exit 101
+exit "$status"
+"#;
+
 impl Launch {
     pub fn validate(&self) -> Result<()> {
         let exe = self.args.first().context("missing executable")?;
@@ -184,15 +205,24 @@ impl Launch {
         );
         Ok(())
     }
-    pub async fn run(&self, policy: &Policy, work: &Path, filter: &[String]) -> Result<bool> {
+    pub async fn run(&self, policy: &Policy, work: &Path, request: &Request) -> Result<bool> {
         self.validate()?;
-        let mut command = sandbox(policy, work, &self.cwd, false, &self.env)?;
-        Ok(command
+        let mut command = policy::test_sandbox(policy, work, &self.cwd, &self.env)?;
+        if request.no_fail_fast {
+            command.args(["/bin/sh", "-c", RUN_HARNESS, "kiri-harness"]);
+        }
+        let status = command
             .args(&self.args)
-            .args(filter)
+            .args(&request.filter)
             .status()
-            .await?
-            .success())
+            .await?;
+        if request.no_fail_fast {
+            ensure!(
+                matches!(status.code(), Some(0 | 101)),
+                "harness launch interrupted or refused: {status}"
+            );
+        }
+        Ok(status.success())
     }
 }
 
@@ -346,6 +376,7 @@ pub struct Built {
     pub cargo_units: usize,
     pub inventory: BTreeSet<Blob>,
     pub build_targets: Vec<Value>,
+    pub nextest_workspace: Option<Value>,
     pub test_programs: Vec<TestProgram>,
     pub omitted_bytes: u64,
 }
@@ -361,6 +392,11 @@ pub async fn compile(p: &Policy, work: &Path, request: &Request) -> Result<Built
             "/pilot/record".into(),
         );
     }
+    let nextest_workspace = if request.nextest {
+        Some(crate::nextest::capture(p, work, request).await?)
+    } else {
+        None
+    };
     let mut command = sandbox(p, work, &request.cwd, true, &env)?;
     command
         .args(["/opt/rust/bin/cargo", &request.op])
@@ -374,6 +410,9 @@ pub async fn compile(p: &Policy, work: &Path, request: &Request) -> Result<Built
             "--config",
             "source.pilot-vendor.directory=\"/opt/vendor\"",
         ]);
+    if request.control && request.no_fail_fast {
+        command.arg("--no-fail-fast");
+    }
     if request.no_run {
         command.arg("--no-run");
     }
@@ -388,7 +427,10 @@ pub async fn compile(p: &Policy, work: &Path, request: &Request) -> Result<Built
     }
     let mut child = command.stdout(Stdio::piped()).spawn()?;
     let mut pipe = BufReader::new(child.stdout.take().context("Cargo stdout")?).lines();
-    let mut built = Built::default();
+    let mut built = Built {
+        nextest_workspace,
+        ..Built::default()
+    };
     let mut tests = BTreeSet::new();
     let mut finished = false;
     let mut diagnostic_bytes = 0;
@@ -464,6 +506,9 @@ pub async fn compile(p: &Policy, work: &Path, request: &Request) -> Result<Built
                 ))?);
                 if let Some(exe) = msg["executable"].as_str() {
                     ensure!(exe.starts_with("/target/"), "unexpected executable path");
+                    if let Some(workspace) = &built.nextest_workspace {
+                        crate::nextest::check_artifact(workspace, &msg)?;
+                    }
                     if request.no_run {
                         built.test_programs.push(TestProgram {
                             package_id: msg["package_id"]
@@ -595,6 +640,18 @@ mod tests {
         assert!(allowed("CARGO_BIN_EXE_example"));
         Ok(())
     }
+    #[test]
+    fn no_fail_fast_is_not_a_compile_flag_or_harness_argument() -> Result<()> {
+        let req = parse("test --no-fail-fast --tests -- --exact foo")?;
+        let base = parse("test --tests -- --exact foo")?;
+        assert!(req.no_fail_fast && !base.no_fail_fast);
+        assert_eq!(req.filter, base.filter);
+        assert_eq!(Blob::of(&req)?, Blob::of(&base)?);
+        assert!(!parse("test --tests -- --no-fail-fast")?.no_fail_fast);
+        assert!(parse("check --no-fail-fast").is_err());
+        Ok(())
+    }
+
     #[test]
     fn no_run_requires_a_fresh_export_and_a_separate_recipe() -> Result<()> {
         let build = parse("test --tests --no-run --kiri-out /one")?;

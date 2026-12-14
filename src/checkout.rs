@@ -29,7 +29,7 @@ fn absent(path: &Path) -> bool {
 
 // Wrappers and build-dir overrides can route host artifacts into other stores. Cargo
 // discovers configuration above the invocation directory as well as in CARGO_HOME.
-fn configuration(root: &Path, cargo_owned: bool) -> Result<Option<Blob>> {
+fn configuration(root: &Path, cargo_owned: bool) -> Result<Option<String>> {
     let home = env::var_os("HOME").context("local mode requires HOME")?;
     let cargo = env::var_os("CARGO_HOME")
         .map(PathBuf::from)
@@ -90,31 +90,54 @@ fn configuration(root: &Path, cargo_owned: bool) -> Result<Option<Blob>> {
         meta.is_file() && meta.nlink() == 1 && meta.len() <= 65536,
         "unsupported root Cargo config"
     );
-    let text = fs::read_to_string(config)?;
-    let table = text
-        .parse::<toml::Table>()
-        .map_err(|_| anyhow::anyhow!("unsupported root Cargo config"))?;
-    let valid = table.len() == 1
-        && table
-            .get("target")
-            .and_then(toml::Value::as_table)
-            .is_some_and(|targets| {
-                !targets.is_empty()
-                    && targets.iter().all(|(selector, options)| {
-                        matches!(
-                            selector.as_str(),
-                            r#"cfg(all(target_os = "windows", target_env = "msvc"))"#
-                                | "x86_64-unknown-linux-musl"
-                        ) && options.as_table().is_some_and(|t| {
-                            t.len() == 1
-                                && t.get("rustflags")
-                                    .and_then(toml::Value::as_array)
-                                    .is_some_and(|flags| flags.iter().all(toml::Value::is_str))
-                        })
-                    })
-            });
-    ensure!(valid, "unsupported root Cargo config");
-    Ok(Some(Blob::bytes(text.as_bytes())))
+    Ok(Some(fs::read_to_string(config)?))
+}
+
+const HOST: &str = "aarch64-unknown-linux-gnu";
+
+fn inactive_target_config(
+    table: &toml::Table,
+    host: &str,
+    build_target: &str,
+    builtins: &str,
+) -> bool {
+    let Some(targets) = table.get("target").and_then(toml::Value::as_table) else {
+        return false;
+    };
+    table.len() == 1
+        && !targets.is_empty()
+        && targets.iter().all(|(selector, options)| {
+            let Some(opts) = options.as_table() else {
+                return false;
+            };
+            let strings = |v: &toml::Value| {
+                v.as_array()
+                    .is_some_and(|a| a.iter().all(toml::Value::is_str))
+            };
+            // Preserve the existing narrow cfg rule, not a general cfg evaluator.
+            if selector == r#"cfg(all(target_os = "windows", target_env = "msvc"))"# {
+                return host == HOST
+                    && build_target == HOST
+                    && opts.len() == 1
+                    && opts.get("rustflags").is_some_and(strings);
+            }
+            selector != host
+                && selector != build_target
+                && builtins.lines().any(|t| t == selector)
+                && !opts.is_empty()
+                && opts.iter().all(|(k, v)| match k.as_str() {
+                    "rustflags" => v.is_str() || strings(v),
+                    "runner" => {
+                        v.as_str().is_some_and(|s| !s.trim().is_empty())
+                            || (strings(v)
+                                && v.as_array()
+                                    .and_then(|a| a.first())
+                                    .and_then(toml::Value::as_str)
+                                    .is_some_and(|s| !s.is_empty()))
+                    }
+                    _ => false,
+                })
+        })
 }
 
 fn host_tool(name: &str) -> Command {
@@ -282,11 +305,10 @@ async fn identity(root: &Path) -> Result<String> {
 // closure of script/FFI inputs, decides whether each unit is fresh.
 async fn cargo_owned_id(
     root: &Path,
-    config: Option<Blob>,
+    config: Option<String>,
     flags: &[String],
     package: Option<&str>,
 ) -> Result<String> {
-    const HOST: &str = "aarch64-unknown-linux-gnu";
     let tool = |name: &'static str| async move {
         let output = host_tool(name).arg("-Vv").output().await?;
         let report = std::str::from_utf8(&output.stdout)?;
@@ -300,7 +322,7 @@ async fn cargo_owned_id(
         );
         Ok::<_, anyhow::Error>(output.stdout)
     };
-    let (cargo, rustc) = tokio::try_join!(tool("cargo"), tool("rustc"))?;
+    let rustc = tool("rustc").await?;
     // Use a direct installation, not PATH wrappers/proxies. Version reports
     // identify releases, not necessarily the bytes of a patched frontend.
     let query = host_tool("rustc")
@@ -327,6 +349,26 @@ async fn cargo_owned_id(
         );
         tools.insert(name, Blob::read(fs::File::open(exe)?)?);
     }
+    // No --target, build.target or Cargo environment overrides survive admission.
+    // When cross builds are supported, pass the selected build target here too.
+    let config = if let Some(text) = config {
+        let table = text
+            .parse::<toml::Table>()
+            .map_err(|_| anyhow::anyhow!("unsupported root Cargo config"))?;
+        let list = host_tool("rustc")
+            .args(["--print", "target-list"])
+            .output()
+            .await?;
+        ensure!(list.status.success(), "rustc target list unavailable");
+        ensure!(
+            inactive_target_config(&table, HOST, HOST, std::str::from_utf8(&list.stdout)?),
+            "unsupported root Cargo config"
+        );
+        Some(Blob::bytes(text.as_bytes()))
+    } else {
+        None
+    };
+    let cargo = tool("cargo").await?;
     let lock = root.join("Cargo.lock");
     ensure!(
         lock.symlink_metadata()
