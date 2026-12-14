@@ -56,7 +56,7 @@ See [cache and trust](cache.md) for the security model, [performance](performanc
 
 ## Native compiler cache gate
 
-Use an isolated, unprivileged Linux ARM64 runner with the verified SDK above, `KIRI_PROOF_SDK` set to its SHA-256, native linker, bubblewrap, `/usr/bin/python3` for the post-exec signal probe, POSIX ACL xattrs and `flock`. Run the following separately from the other feature modes:
+Use an isolated, unprivileged Linux ARM64 runner with the verified SDK above, `SDK_SHA256` set to its SHA-256 and `RUST_BIN` pointing to the verified native toolchain bin directory, native linker, bubblewrap, `/usr/bin/python3` for the post-exec signal probe, POSIX ACL xattrs and `flock`. Run the following separately from the other feature modes:
 
 ```sh
 cargo test --locked --offline --features native-wrapper --bin kiri-rustc-wrapper
