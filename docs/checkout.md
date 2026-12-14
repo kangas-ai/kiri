@@ -17,6 +17,20 @@ Supported options: `--workspace`, `--all-targets`, `--lib`, `--bins`, `--tests`,
 * The initial partition is for one dependency-free package at the workspace root with ordinary library/binary targets under `src/`. The key hashes the canonical checkout path, Cargo and rustc version reports, current Cargo.toml, Cargo.lock and sorted names and bytes of ordinary Rust sources under `src/`. No Git index, commit, file timestamp, archive or environment dump. New and dirty Rust files count. Cargo can create/update Cargo.lock as in a normal build. A change selects a different target tree, even if its mtime was restored. This trades disk for conservative invalidation; edits don't share intermediate units. Remove unused private targets only when idle.
 * `local uncached` runs the requested offline Cargo operation with a fresh target. Examples include build scripts, proc macros, dependencies, other workspace layouts, non-Rust source assets, links, large files and possible external input markers. The marker filter is conservative, not a Rust parser or proof of hermeticity. Cargo remains authoritative even if a marker isn't recognized. Successful builds retain the reported directory for the user; uncached tests/checks and failed uncached builds discard it. Nothing selects that directory for reuse. Dependencies must already be available offline. Unsupported options, unsafe caches, discovered Cargo config files and compiler overrides are refused rather than retried under different trust settings.
 
+## Opt in to Cargo-owned workspace targets
+
+From the trusted workspace root, with the direct pinned **1.100.1 aarch64-unknown-linux-gnu** toolchain bin first on PATH:
+
+```sh
+cargo kiri local --cargo-owned "$HOME/kiri-private" test --workspace --verbose
+```
+
+This is a different contract, never an automatic fallback. `KIRI local cargo-owned retained` means only that this checkout's directory already exists. Every request runs Cargo with `--locked --offline`. Cargo owns source freshness, build-script rerun rules, native inputs and test execution. Changing a source normally reuses the directory and rebuilds affected units. Backdating a file or omitting a script input can give stale results just as with ordinary Cargo; **do not use this mode if same-mtime correctness or independently verified artifacts are required**. The default `local` rules above are unchanged.
+
+* Admission uses locked offline Cargo metadata filtered to the native host. Use an existing regular lockfile, workspace-local canonical path packages and/or crates.io packages already available in Cargo home. Git, alternate registries and external path packages in the resolved graph are refused. Cargo-owned mode additionally accepts one `-p NAME` or `--package NAME` (an unambiguous workspace member, not combined with `--workspace`). For `test`, `--test NAME` selects one integration target instead of `--lib`, `--bins`, `--tests` or `--all-targets`. Use `-p ignore --lib` for just the selected library. Names must be separate arguments of 1–64 ASCII letters, digits, underscores or hyphens, not starting with a hyphen. No globs, package ID specs, arbitrary Cargo flags or harness arguments.
+* The only admitted config is an optional regular root `.cargo/config.toml` containing solely `target` tables keyed by `cfg(all(target_os = "windows", target_env = "msvc"))` or `x86_64-unknown-linux-musl`, with string-array `rustflags` only. These exact selectors are inactive for the required native host. Cargo still reads the unchanged file. Unknown selectors/keys, legacy config, ancestor and Cargo-home config are refused. No target, wrapper, linker, runner, source replacement or `[env]` overrides. The normal environment filter still applies; nonempty compiler overrides and `CARGO_*` settings except `CARGO_HOME` and `CARGO_NET_OFFLINE=true` are refused.
+* The separate directory key includes checkout path/device/inode, content of admitted config, workspace/path manifests and lockfile, toolchain bin path, Cargo/rustc version reports and cargo/rustc/rustdoc executable digests. This is **not** a digest of a complete SDK, linker, libraries, script inputs or compiled outputs. Use a stable trusted host installation; discard the private targets after changing native tools/libraries or replacing the checkout. Never copy or share these directories. There is no SDK or RE handoff.
+
 ## Reading an uncached reason
 
 For example, add a `build.rs` containing `fn main() {}` to an otherwise eligible dependency-free crate and run `cargo kiri local "$HOME/kiri-private" check`. Expect `KIRI local uncached reason=build-script`: Cargo discovered a build-script target, whose inputs Kiri doesn't try to predict. Even an empty build script selects a fresh target on every invocation. Keep the script if the package needs it; this message explains reuse, not a build failure.
@@ -36,3 +50,12 @@ cargo test --locked --offline --test checkout -- --ignored --nocapture
 ```
 
 Require one passing test. It exercises independent CLI invocations, actual Cargo freshness, fresh test failure despite unchanged sources, a same-mtime edit, deletion, uncached build-script failure, environment filtering, role refusal and cache ownership boundary checks. It is not a benchmark.
+
+On the pinned native GNU ARM64 gate, also run both oracles with the direct toolchain on PATH:
+
+```sh
+export PATH="$(rustc --print sysroot)/bin:$PATH"
+cargo test --locked --offline --test checkout_oracle -- --ignored --nocapture
+```
+
+Require two passing tests, not a filtered or skipped result. One protects the default input and same-mtime controls; the other compares the opt-in workspace (inactive config, path library, build script, CLI and integration test) against a new plain Cargo target for each invocation, including the failing runtime assertion.
