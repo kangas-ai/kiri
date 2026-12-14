@@ -74,7 +74,9 @@ pub struct Policy {
     #[serde(default)]
     pub commit_env: Option<String>,
     pub role: String,
+    #[cfg(not(feature = "offline-proof"))]
     endpoint: String,
+    #[cfg(not(feature = "offline-proof"))]
     domain: String,
     pub jobs: usize,
     pub comparison: Option<Blob>,
@@ -149,8 +151,6 @@ impl Policy {
             generated_dirs: stamp.generated_dirs,
             commit_env: stamp.commit_env,
             role: std::env::var("KIRI_PROOF_ROLE")?,
-            endpoint: String::new(),
-            domain: String::new(),
             jobs: stamp.jobs,
             comparison: None,
         };
