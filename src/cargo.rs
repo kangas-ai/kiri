@@ -19,6 +19,7 @@ pub struct Request {
     pub cwd: String,
     pub flags: Vec<String>,
     pub units: bool,
+    pub no_run: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub git: Option<crate::vendor::Git>,
     #[serde(skip)]
@@ -51,6 +52,7 @@ impl Request {
             output: None,
             warm: None,
             units: false,
+            no_run: false,
             control: false,
         };
         while let Some(arg) = it.next() {
@@ -82,7 +84,8 @@ impl Request {
                     safe(&subdir)?;
                     out.cwd = format!("/src/{subdir}");
                 }
-                "--" if out.op == "test" => {
+                "--no-run" if out.op == "test" && !out.no_run => out.no_run = true,
+                "--" if out.op == "test" && !out.no_run => {
                     out.filter = it.collect();
                     break;
                 }
@@ -114,7 +117,13 @@ impl Request {
                 _ => bail!("unsupported Cargo option; use uncached Cargo"),
             }
         }
-        if out.op == "test" {
+        if out.no_run {
+            ensure!(
+                out.output.as_ref().is_some_and(|p| p.is_absolute()) && !out.units && !out.control,
+                "test --no-run requires a fresh absolute --kiri-out and workspace compilation"
+            );
+        }
+        if out.op == "test" && !out.no_run {
             ensure!(
                 out.flags.iter().any(|a| matches!(
                     a.as_str(),
@@ -285,6 +294,41 @@ fn launches(work: &Path, tests: &BTreeSet<String>) -> Result<Vec<Launch>> {
     Ok(launch)
 }
 
+/// Workspace executables reported by Cargo, not a complete target tree or launch plan.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TestProgram {
+    pub package_id: String,
+    pub name: String,
+    pub kind: Vec<String>,
+    pub path: String,
+    pub test: bool,
+}
+
+pub fn validate_programs(rows: &[TestProgram], executable: &BTreeSet<String>) -> Result<()> {
+    let mut paths = BTreeSet::new();
+    for row in rows {
+        safe(
+            row.path
+                .strip_prefix("target/")
+                .context("invalid program root")?,
+        )?;
+        ensure!(
+            !row.package_id.is_empty()
+                && !row.name.is_empty()
+                && !row.kind.is_empty()
+                && row.kind.iter().all(|k| !k.is_empty())
+                && paths.insert(row.path.clone()),
+            "invalid Cargo program"
+        );
+    }
+    ensure!(
+        &paths == executable && rows.iter().any(|r| r.test),
+        "incomplete Cargo programs"
+    );
+    Ok(())
+}
+
 #[derive(Default)]
 pub struct Built {
     pub files: BTreeSet<String>,
@@ -302,6 +346,7 @@ pub struct Built {
     pub cargo_units: usize,
     pub inventory: BTreeSet<Blob>,
     pub build_targets: Vec<Value>,
+    pub test_programs: Vec<TestProgram>,
     pub omitted_bytes: u64,
 }
 
@@ -310,7 +355,7 @@ pub async fn compile(p: &Policy, work: &Path, request: &Request) -> Result<Built
     if request.units {
         env.insert("KIRI_CAPTURE".into(), "1".into());
     }
-    if request.op == "test" && !request.control {
+    if request.op == "test" && !request.control && !request.no_run {
         env.insert(
             "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER".into(),
             "/pilot/record".into(),
@@ -329,6 +374,9 @@ pub async fn compile(p: &Policy, work: &Path, request: &Request) -> Result<Built
             "--config",
             "source.pilot-vendor.directory=\"/opt/vendor\"",
         ]);
+    if request.no_run {
+        command.arg("--no-run");
+    }
     if let Some(git) = &request.git {
         ensure!(!request.units, "Git source in unit mode");
         for setting in &git.config {
@@ -416,6 +464,23 @@ pub async fn compile(p: &Policy, work: &Path, request: &Request) -> Result<Built
                 ))?);
                 if let Some(exe) = msg["executable"].as_str() {
                     ensure!(exe.starts_with("/target/"), "unexpected executable path");
+                    if request.no_run {
+                        built.test_programs.push(TestProgram {
+                            package_id: msg["package_id"]
+                                .as_str()
+                                .context("missing package id")?
+                                .into(),
+                            name: msg["target"]["name"]
+                                .as_str()
+                                .context("missing target name")?
+                                .into(),
+                            kind: serde_json::from_value(msg["target"]["kind"].clone())?,
+                            test: msg["profile"]["test"]
+                                .as_bool()
+                                .context("missing test profile")?,
+                            path: exe[1..].into(),
+                        });
+                    }
                     if msg["profile"]["test"] == true {
                         tests.insert(exe.to_owned());
                     }
@@ -444,13 +509,16 @@ pub async fn compile(p: &Policy, work: &Path, request: &Request) -> Result<Built
         }
     }
     let exit = child.wait().await?;
+    if request.no_run && exit.code() == Some(101) {
+        return Err(anyhow::anyhow!("Cargo failed; no publication").context(exit));
+    }
     built.control_failed =
         request.control && request.op == "test" && exit.code() == Some(101) && finished;
     ensure!(
         (exit.success() || built.control_failed) && finished,
         "Cargo failed; no publication"
     );
-    if request.op == "test" && !request.control {
+    if request.op == "test" && !request.control && !request.no_run {
         built.launch = launches(work, &tests)?;
     }
     for event in trace(work, "rustc")?.lines() {
@@ -491,7 +559,7 @@ pub async fn compile(p: &Policy, work: &Path, request: &Request) -> Result<Built
                 ensure!(dir.starts_with("target/"), "unsupported generated link");
                 continue;
             }
-            if name.starts_with("src/") && request.op != "check" {
+            if name.starts_with("src/") && request.op != "check" && !request.no_run {
                 built.files.insert(name);
             } else if !built.files.contains(&name) {
                 built.omitted_bytes += e.metadata()?.len();
@@ -525,6 +593,32 @@ mod tests {
         assert!(!allowed("CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER"));
         assert!(!allowed("CARGO_MAKEFLAGS"));
         assert!(allowed("CARGO_BIN_EXE_example"));
+        Ok(())
+    }
+    #[test]
+    fn no_run_requires_a_fresh_export_and_a_separate_recipe() -> Result<()> {
+        let build = parse("test --tests --no-run --kiri-out /one")?;
+        assert_eq!(
+            Blob::of(&build)?,
+            Blob::of(&parse("test --no-run --tests --kiri-out /two")?)?
+        );
+        parse("test --workspace --no-run --kiri-out /one")?;
+        assert_ne!(
+            Blob::of(&build)?,
+            Blob::of(&parse("test --tests -- --list")?)?
+        );
+        for args in [
+            "test --tests --no-run",
+            "test --tests --no-run --kiri-retain-out /one",
+            "test --lib --kiri-units --no-run --kiri-out /one",
+            "test --no-run --kiri-out relative",
+            "test --tests --no-run --kiri-out /one -- --list",
+            "build --no-run --kiri-out /one",
+            "test --tests --no-run --kiri-out /one --message-format=json",
+            "test --tests --no-run --kiri-control --kiri-out /one",
+        ] {
+            assert!(parse(args).is_err(), "{args}");
+        }
         Ok(())
     }
     fn parse(line: &str) -> Result<Request> {

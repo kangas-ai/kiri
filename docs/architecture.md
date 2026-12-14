@@ -14,6 +14,14 @@ The [SDK](sdk.md) supplies the compiler, linker and system libraries. Its identi
 4. **On a miss**, a writer builds locally, records the output inventory and publishes the objects before the cache entry. A strict reader stops instead. A reader silently rebuilding would make a cache trial meaningless.
 5. **Consume the result.** A build can export outputs to a new absolute destination. A test invocation launches the harnesses in isolation. A successful publication followed by a failing test is a valid outcome: Kiri cached a program, not a verdict.
 
+## Hand off test executables without running them
+
+`cargo kiri test --workspace --no-run --kiri-out /absolute/new-directory` asks Cargo to compile, not list or run, the selected test programs. The build-only request has its own cache key. Both a writer and a reader install the same inventory at `inventory.json`; `passed: null` in the invocation metrics means there is no test verdict. An unsuccessful Cargo build does not publish an action or install an export.
+
+Read `meta.test_programs` in the inventory. Each row has Cargo's `package_id`, target `kind` and `name`, and `test` (Cargo's `profile.test`, not a test result). A `false` row is a supporting executable, not a harness to run. Join the export root with the row's relative `path`; `manifest.outputs[path]` gives its SHA-256 and size. Kiri checks the installed regular files and their exact `0755` modes in private staging before atomically exposing the directory.
+
+This exports **workspace executables reported by Cargo**, not a relocatable Cargo target tree. It requires at least one test executable. It does not supply dynamic libraries, build-script output directories, launch environments, working directories, test case lists or doctests. A consumer needing those must arrange and verify them independently or use ordinary Cargo. Build scripts and procedural macros still run as needed during compilation. Harness arguments, user-selected message formats, control, unit and retained-output modes are not accepted for this handoff.
+
 ## What decides which commands to run?
 
 | Mode | On a final miss | Useful when |

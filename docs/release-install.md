@@ -1,0 +1,27 @@
+# Downstream install gate
+
+Run this gate on a clean candidate commit of [kangas-ai/kiri](https://github.com/kangas-ai/kiri), before treating the default `cargo-kiri` package as installable. It does not publish anything or require a registry release.
+
+## Linux handoff
+
+Use an unprivileged native Linux user with a C linker, standard GNU tools, no ancestor Cargo configuration, and no `/etc/gl-hermetic/kiri` runner policy. Supply the real `bin` of the native toolchain pinned in `rust-toolchain.toml` (not a rustup proxy directory). The registry index and compressed crate cache under `CARGO_HOME` must already contain the locked dependencies, including those Cargo needs for packaging. Prefer a small dedicated seed. Allow space in `/tmp` for its copy and a release build.
+
+```sh
+RUST_BIN=/absolute/path/to/pinned-toolchain/bin \
+CARGO_HOME=/absolute/path/to/prefetched-cargo-home \
+  ./scripts/check-release-install.sh
+```
+
+The script packages the clean checkout with `cargo package --locked --offline`. Instead of Cargo's in-place package verification, it unpacks the resulting `.crate`, requires its `Cargo.lock`, and runs `cargo install --locked --offline --path` against that directory, with a separate install root and empty build target. The build receives a private home and a copy of the registry index and crate archives, not the operator's Cargo configuration or installed programs. The consumer gets another empty Cargo home. Its PATH contains only the installation, host Rust tools and system bins, not checkout tools.
+
+Acceptance requires all three independent `cargo kiri local` invocations in a new dependency-free project:
+
+| Runtime file | Target selection | Required test evidence |
+| --- | --- | --- |
+| `pass` | cold | `runtime_input` passes; exit 0 |
+| `fail` | retained, Cargo reports `Fresh installprobe` | the same named test fails; exit 101 |
+| `pass` | retained, Cargo reports `Fresh installprobe` | the named test passes again; exit 0 |
+
+Only the runtime file changes. A retained directory, zero selected tests, or an unrelated Cargo error cannot substitute for the expected verdict. Keep the command output and exit status with the candidate commit. The gate removes its own `mktemp` tree on exit or handled interruption; it does not clean the checkout, seed cache or other builds.
+
+**Scope:** this establishes archive completeness, locked installation and host-local behavior for the tested toolchain. It does not prove a shared SDK, hermetic execution, cross-machine reuse, registry publication or licensing readiness. Use the separate [SDK build](sdk-build.md) and [qualification](qualification.md) procedures for their respective claims.
