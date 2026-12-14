@@ -81,6 +81,26 @@ fn dep_name(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
 }
 
+const MAX_RING_OBJECT: usize = 16 << 20;
+const RING_OBJECT_COUNT: usize = 24;
+
+fn object_name(name: &str) -> bool {
+    name.ends_with(".o")
+        && name.len() > 2
+        && name.len() <= 255
+        && name.as_bytes()[0].is_ascii_alphanumeric()
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c))
+}
+
+fn relocatable(body: &[u8]) -> bool {
+    body.len() >= 64
+        && body.starts_with(b"\x7fELF\x02\x01\x01")
+        && body[16..24] == [1, 0, 183, 0, 1, 0, 0, 0]
+        && body[52..54] == [64, 0]
+}
+
 // Admit the GNU ar member framing used by the Linux SDK, not a linker script,
 // thin archive, nested archive, bitcode or shared object renamed to `.a`.
 // This checks format/architecture, not provenance or native code safety.
@@ -109,9 +129,7 @@ fn static_archive(bytes: &[u8]) -> Result<()> {
             continue;
         } // index / GNU long names
         ensure!(
-            body.len() >= 64
-                && body.starts_with(b"\x7fELF\x02\x01\x01")
-                && body[16..20] == [1, 0, 183, 0],
+            relocatable(body),
             "archive member is not Linux AArch64 ET_REL"
         );
         objects = true;
@@ -121,6 +139,30 @@ fn static_archive(bytes: &[u8]) -> Result<()> {
 }
 
 impl Observation {
+    pub(super) fn approve_objects(&self, pins: Option<&BTreeMap<String, String>>) -> Result<()> {
+        let count = self.native.as_ref().map_or(0, |files| {
+            files.keys().filter(|p| p.ends_with(".o")).count()
+        });
+        let Some(pins) = pins else {
+            ensure!(count == 0, "missing independent object catalogue");
+            return Ok(());
+        };
+        let root = &self.roots.as_ref().context("missing ring root")?.native;
+        let files = self.native.as_ref().context("missing native inventory")?;
+        ensure!(
+            count == RING_OBJECT_COUNT && pins.len() == count,
+            "incomplete object catalogue"
+        );
+        for (name, digest) in pins {
+            hash(digest)?;
+            ensure!(
+                object_name(name) && files.get(&format!("{root}/{name}")) == Some(digest),
+                "unknown or changed ring object"
+            );
+        }
+        Ok(())
+    }
+
     fn dep_location<'a>(&self, path: &'a str) -> Result<(&'static str, &'a str)> {
         if let Some(roots) = &self.roots {
             let (parent, name) = path
@@ -151,7 +193,20 @@ impl Observation {
             (None, None) => (),
             (Some(r), Some(native)) => {
                 r.validate()?;
-                ensure!(native.len() == RING.len(), "unexpected archive count");
+                ensure!(
+                    native.len() == RING.len() || native.len() == RING.len() + RING_OBJECT_COUNT,
+                    "unexpected native input count"
+                );
+                for (path, pin) in native {
+                    let (parent, name) = path.rsplit_once('/').context("invalid native path")?;
+                    ensure!(
+                        parent == r.native
+                            && (object_name(name)
+                                || RING.iter().any(|lib| name == format!("lib{lib}.a"))),
+                        "unexpected native input"
+                    );
+                    hash(pin)?;
+                }
                 for name in RING {
                     hash(
                         native
@@ -361,12 +416,19 @@ impl Observation {
         let args = self.arguments(sdk)?;
         let mut blobs = BTreeMap::new();
         let mut total = 0usize;
-        let mut file = |name: &str, digest: &str, archive: bool| -> Result<wire::Node> {
+        let mut file = |name: &str, digest: &str, native_input: bool| -> Result<wire::Node> {
             let bytes = load(digest)?;
             total += bytes.len();
             ensure!(total <= MAX_BYTES && !bytes.is_empty(), "input budget");
-            if archive {
-                static_archive(&bytes)?;
+            if native_input {
+                if object_name(name) {
+                    ensure!(
+                        bytes.len() <= MAX_RING_OBJECT && relocatable(&bytes),
+                        "invalid loose ring object"
+                    );
+                } else {
+                    static_archive(&bytes)?;
+                }
             }
             let b = action::insert(&mut blobs, bytes);
             ensure!(b.hash == digest, "reviewed input digest mismatch");

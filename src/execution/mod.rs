@@ -41,6 +41,8 @@ struct Policy {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CargoPins {
+    // Independently reviewed frozen recipe inventory; never learned from a worker.
+    ring_objects: Option<BTreeMap<String, String>>,
     observation: Blob,
     // Absent while preparing independent controls; neither alone authorizes execution.
     action: Option<Blob>,
@@ -226,6 +228,9 @@ pub async fn cargo_final(execute: bool) -> Result<Value> {
     );
     let observation: cargo_final::Observation =
         serde_json::from_slice(&bytes).context("decode Cargo observation")?;
+    observation
+        .approve_objects(pins.ring_objects.as_ref())
+        .context("verify seeded ring object catalogue")?;
     let inputs = observation
         .build(&platform, sdk, |digest| {
             auth::trusted_bytes(

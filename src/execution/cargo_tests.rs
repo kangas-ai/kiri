@@ -86,6 +86,8 @@ fn archive(tag: &str, elf_type: u8, machine: u8) -> Vec<u8> {
     object[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
     object[16] = elf_type;
     object[18] = machine;
+    object[20] = 1;
+    object[52] = 64;
     object.extend(tag.bytes());
     let mut bytes = format!(
         "!<arch>\n{:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n",
@@ -253,4 +255,50 @@ fn ring_rejects_ambiguous_roots_missing_archives_and_dynamic_search() {
         }
         assert!(o.arguments(&o.sdk_sha256).is_err(), "case {fix}");
     }
+}
+
+#[test]
+fn seeded_object_inventory_is_exact_and_never_forms_link_arguments() {
+    let mut o = ring();
+    let legacy = o.arguments(&o.sdk_sha256).unwrap();
+    let obj = &archive("", 1, 183)[68..];
+    let pins: BTreeMap<_, _> = (0..24)
+        .map(|i| (format!("test-member-{i}.o"), Blob::bytes(obj).hash))
+        .collect();
+    assert!(o.approve_objects(Some(&pins)).is_err());
+    for (name, pin) in &pins {
+        o.native
+            .as_mut()
+            .unwrap()
+            .insert(format!("/build/ring/{name}"), pin.clone());
+    }
+    assert!(o.approve_objects(None).is_err());
+    o.approve_objects(Some(&pins)).unwrap();
+    assert_eq!(legacy, o.arguments(&o.sdk_sha256).unwrap());
+    for bad in [
+        "/build/ring/unlisted.o",
+        "/another/test-member-0.o",
+        "/build/ring/input.so",
+    ] {
+        let map = o.native.as_mut().unwrap();
+        let was = map.remove("/build/ring/test-member-0.o").unwrap();
+        map.insert(bad.into(), was.clone());
+        assert!(o.approve_objects(Some(&pins)).is_err());
+        let map = o.native.as_mut().unwrap();
+        map.remove(bad);
+        map.insert("/build/ring/test-member-0.o".into(), was);
+    }
+    o.native
+        .as_mut()
+        .unwrap()
+        .insert("/build/ring/test-member-0.o".into(), "f".repeat(64));
+    assert!(o.approve_objects(Some(&pins)).is_err());
+}
+
+#[test]
+fn loose_object_type_refuses_dynamic_or_wrong_machine() {
+    assert!(relocatable(&archive("", 1, 183)[68..]));
+    assert!(!relocatable(&archive("", 3, 183)[68..]));
+    assert!(!relocatable(&archive("", 1, 62)[68..]));
+    assert!(!relocatable(&[0; 64]));
 }

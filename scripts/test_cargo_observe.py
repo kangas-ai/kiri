@@ -164,6 +164,21 @@ class Observer(unittest.TestCase):
                 self.pins[str(extra)] = digest(b''); self.assert_bad_review(); del self.pins[str(extra)]
             extra.unlink()
 
+    def test_reviewed_24_object_siblings_preserved_only_as_inputs(self):
+        self.v2()
+        native = Path(self.review['roots']['native'])
+        obj = bytearray(64); obj[:7] = b'\x7fELF\x02\x01\x01'; obj[16:20] = bytes([1,0,183,0]); obj[20]=1; obj[52]=64
+        for i in range(24):
+            path = native / f'member-{i}.o'
+            path.write_bytes(obj); self.review['native'][str(path)] = digest(obj)
+        pin = self.review['native'].pop(str(path)); self.assert_bad_review()
+        self.review['native'][str(path)] = pin
+        obj[16]=3; path.write_bytes(obj); self.review['native'][str(path)] = digest(obj); self.assert_bad_review()
+        obj[16]=1; path.write_bytes(obj); self.review['native'][str(path)] = pin
+        self.init(); self.assertEqual(self.wrap().returncode,86); self.assertEqual(self.finish().returncode,0)
+        got = json.loads((self.state/'observation.json').read_bytes())
+        self.assertEqual(got['native'],self.review['native']); self.assertEqual(got['argv'],self.args)
+
     def test_v2_finish_rechecks_native_inputs(self):
         self.v2(); self.init(); self.assertEqual(self.wrap().returncode, 86)
         Path(next(iter(self.review['native']))).write_bytes(b'!<arch>\nchanged')

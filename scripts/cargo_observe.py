@@ -82,12 +82,22 @@ def review_roots(r):
 
     native = r['native']
     expected = {str(dirs['native'] / ('lib' + name + '.a')) for name in RING_LIBS}
-    need(isinstance(native, dict) and set(native) == expected, 'native-schema')
+    need(isinstance(native, dict) and expected <= set(native), 'native-schema')
+    objects = set(native) - expected
+    need(len(objects) in (0, 24), 'ring-object-count')
     for key, pin in native.items():
         p = canonical(key)
         need(p.is_file(), 'not-regular')
         with p.open('rb') as f:
-            need(f.read(8) == b'!<arch>\n', 'native-archive-magic')
+            if key in objects:
+                need(p.parent == dirs['native'] and len(p.name) <= 255 and
+                     re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*\.o', p.name), 'ring-object-name')
+                hdr = f.read(64)
+                need(64 <= p.stat().st_size <= 16 << 20 and len(hdr) == 64 and
+                     hdr.startswith(b'\x7fELF\x02\x01\x01') and hdr[16:24] == bytes([1,0,183,0,1,0,0,0])
+                     and hdr[52:54] == bytes([64,0]), 'ring-object-type')
+            else:
+                need(f.read(8) == b'!<arch>\n', 'native-archive-magic')
         need(digest(p) == pin, 'native-pin')
 
     need(all(Path(key).parent in (dirs['target'], dirs['host']) for key in r['deps']), 'dep-parent')

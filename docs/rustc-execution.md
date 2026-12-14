@@ -269,6 +269,16 @@ native directory to its independently verified lowercase SHA-256:
 - `libring_core_0_17_14_.a`
 - `libring_core_0_17_14__test.a`
 
+For the frozen seeded recipe, `native` must **also** pin all 24 loose object siblings by
+canonical absolute path. Install their blobs exactly as for archives. Before planning, set
+`policy.json` → `cargo_final.ring_objects` to the independently reviewed map of the 24 exact
+basenames to lowercase SHA-256 from the frozen build inventory, not from the observation or
+worker. The 24 names and pins must match in both directions. A missing catalogue does not
+authorize even one loose object; an installed catalogue does not authorize an archives-only
+observation. Each loose input must be a regular, nonempty AArch64 little-endian ELF64 ET_REL
+object, at most 16 MiB. Keep it at `ring-native/<basename>` for controls. Preserving bytes as
+inputs adds **no** object or library to the link command.
+
 `deps` still pins every entry directly under each dependency root by **full path**. The
 observer checks all three directories at capture and again at finish; the rooted observation
 retains these absolute keys as private evidence. The RE action contains only `target-deps/`,
@@ -289,8 +299,7 @@ evidence that an external `.a` was read. The SDK's linker, startup objects and r
 immutable on the qualified route, with no matching ring fallback installed. Unknown resolution,
 an ambient library, or unstable executable bytes means **no action approval**.
 
-**Stop conditions for this pin:** unlisted siblings (including `.o` files in a ring build
-output directory), duplicate dependency basenames even with identical bytes, thin/non-object
+**Stop conditions for this pin:** unlisted siblings (including any loose object outside the frozen catalogue), duplicate dependency basenames even with identical bytes, thin/non-object
 archives, dynamic or untyped link requests, and *all* `.so` files in rooted observations.
 An actual host proc macro needs a separate contract binding a Cargo `proc-macro` artifact
 record, its bytes, SDK and runtime dependencies; a `.so` filename and hash alone aren't that
