@@ -90,7 +90,8 @@ fn unrelated_or_stale_rlib_does_not_qualify() -> Result<()> {
     let event = |src: &Path, file: &Path| {
         serde_json::json!({"reason": "compiler-artifact", "profile": {"test": false},
             "target": {"name": "diskprobe", "kind": ["lib"], "src_path": src},
-            "filenames": [file]}).to_string()
+            "filenames": [file]})
+        .to_string()
     };
     let wrong = base.join("other/libdiskprobe.rlib");
     fs::create_dir(wrong.parent().unwrap())?;
