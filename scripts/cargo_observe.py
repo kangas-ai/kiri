@@ -59,14 +59,21 @@ def unique(pairs):
     return d
 
 
+MANIFEST_BYTES = 1 << 20
+
+
 def load(p):
-    return json.loads(p.read_bytes(), object_pairs_hook=unique)
+    with p.open('rb') as f:
+        data = f.read(MANIFEST_BYTES+1)
+    need(len(data) <= MANIFEST_BYTES, 'observation-size')
+    return json.loads(data, object_pairs_hook=unique)
 
 
 def write(p, data):
-    with p.open('x') as out:
-        json.dump(data, out, sort_keys=True, allow_nan=False)
-        out.write('\n')
+    data = (json.dumps(data, sort_keys=True, allow_nan=False) + '\n').encode()
+    need(len(data) <= MANIFEST_BYTES, 'observation-size')
+    with p.open('xb') as out:
+        out.write(data)
 
 
 RING_LIBS = {'ring_core_0_17_14_', 'ring_core_0_17_14__test'}
@@ -106,9 +113,32 @@ def review_roots(r):
         need(all(str(entry) in pins for entry in path.iterdir()), 'unreviewed-root-entry')
 
 
+def input_budget(r):
+    deps = r['deps']
+    need(isinstance(deps, dict) and deps, 'missing-closure')
+    if 'roots' in r:
+        roots = r['roots']; native = r['native']
+        need(isinstance(native, dict) and len(native) in (2,26), 'native-count')
+        limits = {roots['target']:576, roots['host']:192}
+        counts = dict.fromkeys(limits,0)
+        for key in deps:
+            parent = str(Path(key).parent); need(parent in limits,'dep-parent')
+            counts[parent] += 1; need(counts[parent] <= limits[parent],'dependency-count-budget')
+    else:
+        native = {}; need(len(deps) <= 512,'dependency-count-budget')
+    total = 0
+    for path in [r['source'], *deps, *native]:
+        f = canonical(path); need(f.is_file(),'not-regular')
+        size = f.stat().st_size
+        cap = (16 if path in native and path.endswith('.o') else 128) << 20
+        need(0 < size <= cap,'input-file-budget')
+        total += size; need(total <= 512 << 20,'aggregate-input-budget')
+
+
 def reviewed(r):
     base = {'cwd','compiler','source','source_sha256','sdk_sha256','deps','probes'}
     need(set(r) in (base, base | {'roots', 'native'}), 'review-schema')
+    input_budget(r)
     need(canonical(r['cwd']).is_dir() and canonical(r['compiler']).is_file(), 'review-path')
     src = canonical(r['source'])
     need(str(src).endswith('/'+SOURCE) and digest(src) == r['source_sha256'], 'source-pin')

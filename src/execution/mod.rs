@@ -1,6 +1,7 @@
 //! Feature-gated, fixed rustc fixture only. No Cargo request can select this path.
 mod action;
 mod cache;
+mod cargo_budget;
 mod cargo_final;
 mod graph;
 pub use graph::{run_graph, Variant};
@@ -11,7 +12,12 @@ use crate::{auth, remote::Remote, Blob};
 use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, fs, path::Path, time::Duration};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 use tokio::time::timeout;
 use tonic::codegen::http::Uri;
 
@@ -184,12 +190,20 @@ async fn connect(policy: &Policy) -> Result<tonic::transport::Channel> {
 }
 
 async fn stage(cas: &Remote, dir: &Path, inputs: &action::Inputs) -> Result<()> {
+    upload(cas, staged_paths(dir, &inputs.blobs)?).await
+}
+
+fn staged_paths(dir: &Path, blobs: &BTreeMap<Blob, Vec<u8>>) -> Result<BTreeMap<Blob, PathBuf>> {
     let mut files = BTreeMap::new();
-    for (blob, bytes) in &inputs.blobs {
+    for (blob, bytes) in blobs {
         let path = dir.join(&blob.hash);
         fs::write(&path, bytes)?;
         files.insert(blob.clone(), path);
     }
+    Ok(files)
+}
+
+async fn upload(cas: &Remote, files: BTreeMap<Blob, PathBuf>) -> Result<()> {
     timeout(IO_LIMIT, cas.put(&files))
         .await
         .context("upload deadline")?
@@ -228,14 +242,15 @@ pub async fn cargo_final(execute: bool) -> Result<Value> {
     );
     let observation: cargo_final::Observation =
         serde_json::from_slice(&bytes).context("decode Cargo observation")?;
+    drop(bytes);
     observation
         .approve_objects(pins.ring_objects.as_ref())
         .context("verify seeded ring object catalogue")?;
     let inputs = observation
-        .build(&platform, sdk, |digest| {
+        .build_bounded(&platform, sdk, |digest, cap| {
             auth::trusted_bytes(
                 &Path::new(ROOT).join("cargo-blobs").join(digest),
-                cargo_final::MAX_BYTES as u64 + 1,
+                cap as u64,
                 false,
             )
         })
@@ -290,10 +305,13 @@ async fn resolve_single(
         cas: &cas,
         final_path: Some(&dest),
     };
-    let (storage, dir, plan, scope) = (&cas, tmp.path(), &inputs, &policy.instance);
+    let (storage, dir, action, scope) = (&cas, tmp.path(), &inputs.action, &policy.instance);
+    let blobs = inputs.blobs;
     let (output, evidence) = cache::resolve(&view, &inputs.action, spec, |spec| async move {
-        stage(storage, dir, plan).await?;
-        stream::execute_spec(channel, scope, &plan.action, spec).await
+        let files = staged_paths(dir, &blobs)?;
+        drop(blobs); // put reads from disk; never retain the closure during upload.
+        upload(storage, files).await?;
+        stream::execute_spec(channel, scope, action, spec).await
     })
     .await
     .context("resolve execution action")?;

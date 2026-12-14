@@ -1,5 +1,5 @@
 //! A reviewed observation is data, never a command to replay verbatim.
-use super::{action, wire};
+use super::{action, cargo_budget, wire};
 use crate::Blob;
 use anyhow::{bail, ensure, Context, Result};
 use prost::Message;
@@ -12,7 +12,6 @@ use std::{
 const TARGET: &str = "aarch64-unknown-linux-gnu";
 const SOURCE: &str = "nativelink-error/tests/error_tests.rs";
 pub(super) const OUTPUT: &str = "error_tests";
-pub(super) const MAX_BYTES: usize = 512 << 20;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -185,10 +184,6 @@ impl Observation {
         );
         hash(sdk)?;
         hash(&self.source_sha256)?;
-        ensure!(
-            (1..=512).contains(&self.deps.len()),
-            "invalid dependency count"
-        );
         match (&self.roots, &self.native) {
             (None, None) => (),
             (Some(r), Some(native)) => {
@@ -218,14 +213,17 @@ impl Observation {
             _ => bail!("incomplete rooted observation"),
         }
         let mut basenames = BTreeSet::new();
+        let mut host = 0;
         for (path, digest) in &self.deps {
-            let (_, name) = self.dep_location(path)?;
+            let (dir, name) = self.dep_location(path)?;
+            host += usize::from(dir == "host-deps");
             ensure!(
                 dep_name(name) && basenames.insert(name),
                 "ambiguous or unsupported dependency"
             );
             hash(digest)?;
         }
+        cargo_budget::counts(self.deps.len() - host, host, self.roots.is_some())?;
         let mut out = vec!["/opt/rust/bin/rustc".into(), "--sysroot=/opt/rust".into()];
         let mut seen = BTreeSet::new();
         let mut externs = BTreeSet::new();
@@ -407,19 +405,34 @@ impl Observation {
         Ok(out)
     }
 
-    pub(super) fn build(
+    #[cfg(test)]
+    fn build(
         &self,
         platform: &wire::Platform,
         sdk: &str,
         mut load: impl FnMut(&str) -> Result<Vec<u8>>,
     ) -> Result<action::Inputs> {
+        self.build_bounded(platform, sdk, |digest, _| load(digest))
+    }
+
+    pub(super) fn build_bounded(
+        &self,
+        platform: &wire::Platform,
+        sdk: &str,
+        mut load: impl FnMut(&str, usize) -> Result<Vec<u8>>,
+    ) -> Result<action::Inputs> {
         let args = self.arguments(sdk)?;
         let mut blobs = BTreeMap::new();
-        let mut total = 0usize;
+        let mut budget = cargo_budget::Budget::default();
         let mut file = |name: &str, digest: &str, native_input: bool| -> Result<wire::Node> {
-            let bytes = load(digest)?;
-            total += bytes.len();
-            ensure!(total <= MAX_BYTES && !bytes.is_empty(), "input budget");
+            let bytes = budget.load(|cap| {
+                let cap = if native_input && name.ends_with(".o") {
+                    cap.min(MAX_RING_OBJECT)
+                } else {
+                    cap
+                };
+                load(digest, cap)
+            })?;
             if native_input {
                 if object_name(name) {
                     ensure!(
@@ -453,9 +466,10 @@ impl Observation {
                     .push(file(name, pin, true)?);
             }
         }
+        let mut generated = BTreeMap::new();
         let mut dir = |files, directories| {
             action::insert(
-                &mut blobs,
+                &mut generated,
                 wire::Directory { files, directories }.encode_to_vec(),
             )
         };
@@ -468,7 +482,10 @@ impl Observation {
         }
         dirs.sort_by(|a, b| a.name.cmp(&b.name));
         let root = dir(vec![], dirs);
-        Ok(action::finish(blobs, root, args, OUTPUT, platform))
+        let mut inputs = action::finish(generated, root, args, OUTPUT, platform);
+        cargo_budget::generated(inputs.blobs.values().map(Vec::len))?;
+        inputs.blobs.append(&mut blobs);
+        Ok(inputs)
     }
 }
 fn node(name: &str, blob: &Blob) -> wire::Node {

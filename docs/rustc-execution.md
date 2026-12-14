@@ -308,6 +308,25 @@ by exact path and each typed `-L` once, in observed order. It does not inject `-
 requests may be in rlib metadata. Explicit `-l` requests, if present, must name one of the two
 static libraries. No other `-L`, user linker arguments or environment are forwarded.
 
+**Resource admission is separate from semantic admission.** The 519 target + 158 host
+entries fit the rooted count limits (576 and 192 respectively); the legacy limit stays at
+512. Count the source, every dependency entry (even repeated content), archives and loose
+objects toward one **512 MiB input budget**; no individual file may exceed 128 MiB (16 MiB
+for a loose object). Independently measure the frozen inventory's actual file sizes and total:
+a passing count is not evidence that the bytes fit. The private observation is capped at
+1 MiB, and the total additional encoded CAS directory/command/action payload at 4 MiB.
+The client admits each file read against its remaining byte allowance, stages at most
+516 MiB of distinct CAS payload in private scratch, and releases those bytes before the
+bounded CAS batch/stream uploader reads from disk. These are payload bounds, not a process
+RSS promise. Account separately for the existing verified output (up to 256 MiB in scratch),
+transport buffers, allocator overhead and worker/toolchain resources. Do not lift limits or
+omit files to pass. If the measured closure exceeds a budget, retain the refusal and the
+required bytes; any larger envelope or streaming implementation needs a separate review.
+
+Linux code-only checks (no NativeLink build, no endpoint): `python3 -I scripts/test_cargo_observe.py`
+and `cargo test --locked --offline --features remote-execution --lib`. These synthetic
+checks do not unblock the seeded builds or establish the 14 outcomes.
+
 For the independent control in step 6 use the same three directories and no others. Record
 ring's locked source/version, build-script output, compiler/archiver/SDK provenance, names,
 SHA-256 and size. Inspect member headers (`ar t` and `readelf -h` in the trusted SDK); only

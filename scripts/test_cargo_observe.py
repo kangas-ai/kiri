@@ -179,6 +179,30 @@ class Observer(unittest.TestCase):
         got = json.loads((self.state/'observation.json').read_bytes())
         self.assertEqual(got['native'],self.review['native']); self.assertEqual(got['argv'],self.args)
 
+    def test_count_budget_fits_519_and_158_without_removing_limits(self):
+        self.v2()
+        for role, count in [('target',519),('host',158)]:
+            root = Path(self.review['roots'][role]); existing = len(list(root.iterdir()))
+            for i in range(count-existing):
+                path = root / f'{role}-{i}.d'; path.write_bytes(b'd'); self.pins[str(path)] = digest(b'd')
+        self.init(); self.assertEqual(self.wrap().returncode,86)
+        self.state = self.root/'over-count'
+        root = Path(self.review['roots']['host'])
+        for i in range(35):
+            path = root / f'extra-{i}.d'; path.write_bytes(b'd'); self.pins[str(path)] = digest(b'd')
+        self.assert_bad_review()
+
+    def test_source_and_all_operands_share_one_byte_budget(self):
+        self.v2()
+        for i in range(4):
+            path = self.deps / f'test-large-{i}.d'
+            with path.open('wb') as f: f.truncate(128 << 20)  # sparse; must refuse before hashing
+            self.pins[str(path)] = '0'*64
+        self.reviewfile.write_text(json.dumps(self.review))
+        result = self.cli('init', self.state, self.reviewfile)
+        self.assertIn(b'aggregate-input-budget', result.stderr)
+        self.assertFalse(self.state.exists())
+
     def test_seeded_proc_macros_remain_unrepresentable(self):
         self.v2()
         for i in range(25):
