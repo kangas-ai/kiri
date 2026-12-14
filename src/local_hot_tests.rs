@@ -58,10 +58,42 @@ fn document(names: &[&str], key: &Blob) -> Document {
             cargo_units: 1,
             cargo_boundary: false,
             build_targets: vec![],
+            test_programs: vec![],
             inventory: Blob::bytes(b"fixture"),
             omitted_bytes: 0,
         },
     }
+}
+
+#[test]
+fn handoff_checks_installed_program_bytes_and_exact_mode() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let name = "target/program";
+    let key = Blob::bytes(b"abcd");
+    let mut doc = document(&[name], &key);
+    doc.meta.test_programs.push(cargo::TestProgram {
+        package_id: "unit".into(),
+        name: "unit".into(),
+        kind: vec!["lib".into()],
+        path: name.into(),
+        test: true,
+    });
+    let path = local::vacant(tmp.path(), name)?;
+    assert!(doc
+        .verify_installed_programs(tmp.path(), &mut local::Io::default())
+        .is_err());
+    fs::write(&path, b"abcd")?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o775))?;
+    assert!(doc
+        .verify_installed_programs(tmp.path(), &mut local::Io::default())
+        .is_err());
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
+    doc.verify_installed_programs(tmp.path(), &mut local::Io::default())?;
+    change_with_same_mtime(&path, b"abce")?;
+    assert!(doc
+        .verify_installed_programs(tmp.path(), &mut local::Io::default())
+        .is_err());
+    Ok(())
 }
 
 #[tokio::test]
