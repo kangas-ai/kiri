@@ -18,6 +18,8 @@ pub struct Request {
     pub op: String,
     pub cwd: String,
     pub flags: Vec<String>,
+    #[serde(skip)] // also present in flags when explicit
+    pub target: String,
     pub units: bool,
     pub no_run: bool,
     #[serde(skip)]
@@ -52,6 +54,7 @@ impl Request {
             git: None,
             cwd: "/src".into(),
             flags: vec![],
+            target: policy::NATIVE.into(),
             filter: vec![],
             output: None,
             warm: None,
@@ -117,10 +120,8 @@ impl Request {
                         "invalid argument"
                     );
                     if arg == "--target" {
-                        ensure!(
-                            value == "aarch64-unknown-linux-gnu",
-                            "cross-target not qualified"
-                        );
+                        ensure!(value == policy::NATIVE, "cross-target not qualified");
+                        out.target.clone_from(&value);
                     }
                     out.flags.extend([arg, value]);
                 }

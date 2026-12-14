@@ -358,6 +358,70 @@ fn no_run_exports_test_programs_on_publish_and_hit() -> Result<()> {
     Ok(())
 }
 
+// Each arm snapshots the same configured checkout into fresh private scratch.
+#[test]
+#[ignore = "requires isolated Linux ARM64 runner with the verified pilot SDK mounted"]
+fn configured_source_is_preserved_and_bound() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir_in("/var/tmp")?;
+    let src = tmp.path().join("source");
+    let store = tmp.path().join("store");
+    fs::create_dir(&store)?;
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o700))?;
+    fixture::fixture(&src, "base")?;
+    fs::create_dir(src.join(".cargo"))?;
+    let path = src.join(".cargo/config.toml");
+    let text = "[target.'cfg(all(target_os = \"windows\", target_env = \"msvc\"))']\nrustflags=['--invalid']\n[target.x86_64-unknown-linux-musl]\nrustflags=['--invalid']\n";
+    fs::write(&path, text)?;
+    let invoke = |role: &str, control: bool| -> Result<_> {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_cargo-kiri"));
+        cmd.env_clear()
+            .env("KIRI_PROOF_SOURCE", &src)
+            .env("KIRI_PROOF_CACHE", &store)
+            .env("KIRI_PROOF_ROLE", role)
+            .env("KIRI_PROOF_SDK", std::env::var("KIRI_PROOF_SDK")?)
+            .args([
+                "test",
+                "-p",
+                "app",
+                "--lib",
+                "--target",
+                "aarch64-unknown-linux-gnu",
+            ]);
+        if control {
+            cmd.arg("--kiri-control");
+        }
+        let out = cmd.output()?;
+        let log = String::from_utf8(out.stderr)?;
+        let stats: Value = serde_json::from_str(
+            log.lines()
+                .rev()
+                .find_map(|s| s.strip_prefix("KIRI "))
+                .context("missing metrics")?,
+        )?;
+        Ok((out.status.success(), String::from_utf8(out.stdout)?, stats))
+    };
+    for (role, control, expected) in [
+        ("writer", true, "uncached-cargo"),
+        ("writer", false, "published"),
+        ("reader", false, "hit"),
+    ] {
+        let (ok, stdout, stats) = invoke(role, control)?;
+        assert!(ok && stdout.contains("test sum ... ok"), "{stats}");
+        assert_eq!(stats["outcome"], expected);
+        if role == "reader" {
+            assert_eq!(stats["compiles"], 0);
+        }
+    }
+    fs::write(&path, format!("{text}# byte change\n"))?;
+    let (ok, _, stats) = invoke("reader", false)?;
+    assert!(!ok && stats["outcome"] == "failed");
+    fs::write(path, "[target.aarch64-unknown-linux-gnu]\nrustflags=[]\n")?;
+    let (ok, stdout, stats) = invoke("writer", false)?;
+    assert!(!ok && !stdout.contains("test sum") && stats["outcome"] == "failed");
+    Ok(())
+}
+
 // Separate processes, real workspace recipe and disk counters. The only authority for
 // the expected document remains AC/CAS, even when the payload is already present.
 #[test]
