@@ -207,7 +207,7 @@ impl Launch {
     }
     pub async fn run(&self, policy: &Policy, work: &Path, request: &Request) -> Result<bool> {
         self.validate()?;
-        let mut command = sandbox(policy, work, &self.cwd, false, &self.env)?;
+        let mut command = policy::test_sandbox(policy, work, &self.cwd, &self.env)?;
         if request.no_fail_fast {
             command.args(["/bin/sh", "-c", RUN_HARNESS, "kiri-harness"]);
         }

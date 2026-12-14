@@ -16,6 +16,7 @@ mod project_config;
 #[cfg(target_os = "linux")]
 mod publish;
 mod sdk;
+mod test_cache;
 mod units;
 mod vendor;
 mod warm;
@@ -360,6 +361,15 @@ async fn run(start: Instant) -> Result<bool> {
     }
     let (explain, mut req) = explain::parse(argv)?;
     let policy = Policy::load()?;
+    if req.op == "test" {
+        if let Some(cache) = &policy.test_cache {
+            ensure!(
+                !req.control,
+                "test cache requires isolated harness launch, not Cargo control"
+            );
+            cache.verify(Path::new(policy::SDK))?;
+        }
+    }
     if let Some(output) = &req.warm {
         output.check(&policy.source)?;
     }
