@@ -1,0 +1,46 @@
+name: Upstream Rust compatibility
+
+on:
+  schedule:
+    - cron: '23 5 * * 2'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        channel: [stable, beta, nightly]
+    env:
+      CHANNEL: ${{ matrix.channel }}
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install upstream toolchain and record versions
+        id: upstream
+        run: |
+          rustup toolchain install "$CHANNEL" --profile minimal
+          rustc +"$CHANNEL" -vV
+          cargo +"$CHANNEL" -vV
+      - name: Compile Kiri with upstream Cargo and rustc
+        id: compile
+        run: cargo +"$CHANNEL" build --locked --bin cargo-kiri
+      - name: Drive upstream Cargo and rustc with pinned Kiri
+        id: drive
+        if: ${{ !cancelled() && steps.upstream.outcome == 'success' }}
+        run: bash scripts/check-upstream-rust.sh "$CHANNEL"
+      - name: Record results
+        if: always()
+        run: |
+          printf '%s\n' "### $CHANNEL at $GITHUB_SHA" \
+            'Toolchain setup: ${{ steps.upstream.outcome }}' \
+            'Compile Kiri: ${{ steps.compile.outcome }}' \
+            'Pinned Kiri driving channel: ${{ steps.drive.outcome }}' >> "$GITHUB_STEP_SUMMARY"
