@@ -1,4 +1,8 @@
 //! Trusted, dedicated Linux runner boundary. No secrets cross into the SDK.
+mod export;
+#[cfg(all(test, target_os = "linux"))]
+mod tests;
+
 use crate::Remote;
 use anyhow::{ensure, Context, Result};
 use cargo_kiri::{safe, Blob};
@@ -289,16 +293,14 @@ fn inactive_config(bytes: &[u8], host: &str, target: &str) -> bool {
 }
 
 fn config_bytes(dir: &Path) -> Result<Vec<u8>> {
-    use std::{
-        io::Read,
-        os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
-    };
+    use std::{io::Read, os::unix::fs::OpenOptionsExt};
     // Pin the directory descriptor before checking entries or opening the file.
     let fd = File::options()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
         .open(dir)?;
-    let pinned = PathBuf::from(format!("/proc/self/fd/{}", fd.as_raw_fd()));
+    let before = fd.metadata()?;
+    let pinned = export::pinned(&fd);
     let mut entries = fs::read_dir(&pinned)?;
     ensure!(
         entries
@@ -308,7 +310,7 @@ fn config_bytes(dir: &Path) -> Result<Vec<u8>> {
             && entries.next().is_none(),
         "expected only root .cargo/config.toml"
     );
-    let file = File::options()
+    let mut file = File::options()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(pinned.join("config.toml"))?;
@@ -318,7 +320,9 @@ fn config_bytes(dir: &Path) -> Result<Vec<u8>> {
         "unsupported root Cargo config"
     );
     let mut bytes = vec![];
-    file.take(65537).read_to_end(&mut bytes)?;
+    (&mut file).take(65537).read_to_end(&mut bytes)?;
+    export::unchanged(&meta, &file.metadata()?)?;
+    export::unchanged(&before, &fd.metadata()?)?;
     ensure!(
         bytes.len() as u64 == meta.len(),
         "changed root Cargo config"
@@ -345,16 +349,19 @@ pub async fn snapshot(
         fs::create_dir(work.join(name))?;
     }
     let mut inventory = Inventory::new();
-    let mut pending = vec![p.source.clone()];
+    let source = export::directory(&p.source)?;
+    let mut pending = vec![(PathBuf::new(), source.metadata()?)];
+    let mut link = None;
     let mut dirs = vec![root.clone()];
     let mut size = 0u64;
-    while let Some(dir) = pending.pop() {
-        for entry in fs::read_dir(dir)? {
-            let path = entry?.path();
-            let name = path
-                .strip_prefix(&p.source)?
-                .to_str()
-                .context("non-UTF8 input")?;
+    while let Some((relative, seen)) = pending.pop() {
+        let parent = export::descend(&source, &relative)?;
+        export::unchanged(&seen, &parent.metadata()?)?;
+        for entry in fs::read_dir(export::pinned(&parent))? {
+            let entry = entry?;
+            let path = entry.path();
+            let relative = relative.join(entry.file_name());
+            let name = relative.to_str().context("non-UTF8 input")?;
             safe(name)?;
             if name == ".cargo" {
                 // The caller's source is not the build cwd. Refuse inherited
@@ -402,8 +409,17 @@ pub async fn snapshot(
             let value = if meta.is_dir() {
                 fs::create_dir(&dest)?;
                 dirs.push(dest);
-                pending.push(path.clone());
+                pending.push((relative.clone(), meta));
                 (0o40755, Blob::bytes(b"directory"))
+            } else if name == export::LINK && meta.is_symlink() {
+                let text = fs::read_link(&path)?
+                    .into_os_string()
+                    .into_string()
+                    .map_err(|_| anyhow::anyhow!("unsupported link text"))?;
+                export::unchanged(&meta, &path.symlink_metadata()?)?;
+                let id = Blob::bytes(text.as_bytes());
+                link = Some(text);
+                (0o120000, id)
             } else {
                 ensure!(
                     meta.is_file() && meta.len() <= 4 << 30,
@@ -411,7 +427,7 @@ pub async fn snapshot(
                 );
                 size += meta.len();
                 ensure!(size <= 64 << 30, "source too large");
-                fs::copy(&path, &dest)?;
+                export::copy(&path, &meta, &dest)?;
                 let mode = if meta.mode() & 0o111 != 0 {
                     0o755
                 } else {
@@ -423,6 +439,10 @@ pub async fn snapshot(
             inventory.insert(name.to_owned(), value);
             ensure!(inventory.len() <= 200_000, "source file limit");
         }
+        export::unchanged(&seen, &parent.metadata()?)?;
+    }
+    if let Some(target) = link {
+        export::install_link(p, &root, &target, &inventory)?;
     }
     for name in &p.generated_dirs {
         // Never overlay an existing source directory or create missing parents.
