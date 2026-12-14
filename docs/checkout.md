@@ -9,7 +9,7 @@ cargo kiri local "$HOME/kiri-private" check
 cargo kiri local "$HOME/kiri-private" test --verbose
 ```
 
-Supported options: `--workspace`, `--all-targets`, `--lib`, `--bins`, `--tests`, `--all-features`, `--no-default-features`, `--release`, `--verbose`. Cargo validates combinations. No configuration, wrapper or target-directory arguments. No implicit local mode on missing or broken policy, a remote miss or failed authentication. The runner policy directory, a proof role or an offline-proof binary prevents this mode, even when requested explicitly.
+Supported options: `--workspace`, `--all-targets`, `--lib`, `--bins`, `--tests`, `--all-features`, `--no-default-features`, `--release`, `--verbose`, `--message-format=json`. Cargo validates combinations. No configuration, wrapper or target-directory arguments. No implicit local mode on missing or broken policy, a remote miss or failed authentication. The runner policy directory, a proof role or an offline-proof binary prevents this mode, even when requested explicitly.
 
 ## What gets reused
 
