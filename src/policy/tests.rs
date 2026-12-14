@@ -70,3 +70,28 @@ async fn bounded_directory_link_is_not_a_copy() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn config_proof_requires_both_native_platforms_and_nothing_else() {
+    let good = "[target.x86_64-unknown-linux-musl]\nrustflags=['--invalid']\n";
+    assert!(inactive_config(good.as_bytes(), NATIVE, NATIVE));
+    for (host, target) in [
+        ("x86_64-unknown-linux-musl", NATIVE),
+        (NATIVE, "x86_64-unknown-linux-musl"),
+    ] {
+        assert!(!inactive_config(good.as_bytes(), host, target));
+    }
+    for extra in [
+        "[alias]\nx='check'",
+        "[source.crates-io]\nreplace-with='other'",
+        "include=['x']",
+        "[build]\ntarget='other'",
+        "[target.aarch64-unknown-linux-gnu]\nrustflags=[]",
+    ] {
+        assert!(!inactive_config(
+            format!("{extra}\n{good}").as_bytes(),
+            NATIVE,
+            NATIVE
+        ));
+    }
+}

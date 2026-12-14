@@ -373,6 +373,9 @@ fn configured_source_is_preserved_and_bound() -> Result<()> {
     let path = src.join(".cargo/config.toml");
     let text = "[target.'cfg(all(target_os = \"windows\", target_env = \"msvc\"))']\nrustflags=['--invalid']\n[target.x86_64-unknown-linux-musl]\nrustflags=['--invalid']\n";
     fs::write(&path, text)?;
+    // The clean arm and the replayed harness must actually see the reviewed
+    // file at its original path; hashing it and then omitting it is not parity.
+    fs::write(src.join("app/src/lib.rs"), format!("#[test] fn sum() {{ assert_eq!(std::fs::read_to_string(\"/src/.cargo/config.toml\").unwrap(), {text:?}); }}"))?;
     let invoke = |role: &str, control: bool| -> Result<_> {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_cargo-kiri"));
         cmd.env_clear()
