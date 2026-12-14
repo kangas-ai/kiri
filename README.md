@@ -41,3 +41,7 @@ See the [qualification results](docs/results.md) for the controls, failures and 
 - [Cache and trust](docs/cache.md) — how artifacts move and who can publish executable code.
 - [Engineering principles](docs/principles.md) — how we make design decisions and evaluate changes.
 - [Remote execution](docs/remote-execution.md) — how execution workers fit alongside shared caching.
+
+## License
+
+[MIT](LICENSE).
