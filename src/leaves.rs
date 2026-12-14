@@ -57,11 +57,7 @@ with socket.socket(socket.AF_UNIX) as s:
     for name, data in [('stdout',stdout),('stderr',stderr)]:
         with open(entry+'/'+name, 'wb') as f: f.write(bytes(data))
 "#;
-use std::{
-    collections::BTreeMap,
-    fs,
-    path::{Path, PathBuf},
-};
+use std::{collections::BTreeMap, fs, path::Path};
 #[path = "bin/native/shape.rs"]
 mod shape;
 
