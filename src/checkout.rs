@@ -574,6 +574,48 @@ mod selector_tests {
     use super::*;
 
     #[test]
+    fn cross_build_requires_a_literal_owned_target() {
+        let parse = |owned, op, flags: &[&str]| {
+            let args = flags.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+            local_options(owned, op, &args).is_ok()
+        };
+        let triple = "x86_64-pc-windows-gnu";
+        assert!(parse(true, "build", &["--target", triple]));
+        assert!(parse(true, "build", &["--target", "riscv64gc-unknown-linux-gnu"]));
+        assert!(!parse(false, "build", &["--target", triple]));
+        assert!(!parse(true, "test", &["--target", triple]));
+        assert!(!parse(true, "check", &["--target", triple]));
+        for flags in [
+            &["--target"][..], &["--target", "../../escape"], &["--target", "x.json"],
+            &["--target", "--release"], &["--target", triple, "--target", triple],
+            &["--target", triple, "--target-dir", "/tmp"],
+            &["--target", triple, "--config", "build.target-dir='bad'"],
+        ] {
+            assert!(!parse(true, "build", flags), "{flags:?}");
+        }
+    }
+
+    #[test]
+    fn cross_config_is_only_the_selected_targets_driver() {
+        let triple = "x86_64-pc-windows-gnu";
+        let valid = |selector, options: &str, target| {
+            let text = format!("[target.{selector}]\n{options}");
+            valid_config(&text.parse().unwrap(), target)
+        };
+        let driver = "linker='x86_64-w64-mingw32-gcc'";
+        assert!(valid(triple, driver, Some(triple)));
+        assert!(!valid(triple, driver, None));
+        assert!(!valid("other-unknown-gnu", driver, Some(triple)));
+        for options in ["runner='true'", "linker='/bin/sh'", "linker='sh'", "linker='gcc -v'",
+            "linker='../gcc'", "linker='a;sh-gcc'", "rustflags=['-o','outside']",
+            "linker='clang'\n[build]\ntarget-dir='outside'", "linker='gcc'\nrunner='true'"] {
+            assert!(!valid(triple, options, Some(triple)), "{options}");
+        }
+        // Previously allowed only because this native selector was inactive.
+        assert!(!valid("x86_64-unknown-linux-musl", "rustflags=['--invalid']", Some("x86_64-unknown-linux-musl")));
+    }
+
+    #[test]
     fn selectors_are_literal_cargo_owned_arguments_only() {
         let parse = |owned, flags: &[&str]| {
             let args = flags.iter().map(|s| s.to_string()).collect::<Vec<_>>();
