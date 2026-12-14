@@ -36,4 +36,51 @@ Disable remote execution in both networked arms. Pin the source, toolchain, targ
 - Rotate order, repeat matched restores at least five times, and report sample count, median, range and failures. Record preparation, transfer, validation, export and test boundaries. Mark unavailable counters unknown.
 - To isolate transport, fetch the same blobs under comparable conditions and verify their digests. To compare workflows, divide baseline end-to-end wall by Kiri end-to-end wall for equivalent outputs. Label which question the number answers.
 
-A useful negative result is that warm Cargo wins a local no-op. It tells you exactly where the extra preparation or materialization cost matters.
+## Run a matched four-arm test comparison
+
+[`compare`](../examples/compare.rs) reads sanitized external measurements. It doesn't run Cargo, parse private logs, connect to storage or provision a runner. Its finish line is **the requested tests freshly run to completion**, not a lookup, a build or `--list`. Use one input file per workload and starting state.
+
+1. On a prepared Linux ARM64 runner, pin the source and lockfile, SDK/toolchain, runner class, jobs, flags and versions/configuration of all four clients. Keep a reproducible manifest of these pins, the cache seeding/fallback policy, backend placement and action boundary. For a small workload, `proof fixture NEW_DIR base` creates a dependency-free workspace; use `test --workspace --tests`. Discover harnesses and named tests with unwrapped Cargo first. Check the `fail` fixture separately: the edited assertion must fail on a fresh execution, not replay a pass.
+2. Preassign trial numbers. For each, run **all four arms** in rotating order with isolated targets and stores/namespaces. For a restore study, time one seed per cache arm, then use a new reader with an empty target. Reclient and shared Kiri use the same storage placement with remote execution off. Local Kiri uses the private disk store. Cargo starts with the same target state and no wrapper. If measuring retained targets, pin exactly what was retained and charge the priming work; don't substitute empty-target Kiri in a retained-Cargo block. If an arm can't reproduce the state, don't rank it.
+3. Time the entire consumer externally with a monotonic clock: start **before** snapshot/preflight/setup, stop after exit, materialization and fresh tests (or terminal miss/failure). Include any fallback/retry in that attempt, not as a second sample. `setup_ms` is the part of `wall_ms` spent in consumer setup; **don't add it twice**. `producer_ms` is disjoint wall time to establish the target/cache state for this trial, including calibration and publication. Use zero only for no producer. Don't reuse one uncharged seed across blocks. Keep every attempt, including early exits.
+
+### Sanitized input
+
+Supply a JSON **array**, one object per `(trial, arm)`. This is a schema sketch, not a measurement; replace the placeholders with observed values. All durations are integer milliseconds. The arm is `cargo`, `kiri-local`, `reclient` or `kiri-shared`.
+
+```jsonc
+{
+  "trial": 1, "arm": "cargo",
+  "case": {"workload": "<study manifest SHA-256>", "revision": "<full source Git OID>",
+           "toolchain": "<verified SDK SHA-256>", "target_state": "empty",
+           "harnesses": <expected harness launches>, "tests": <expected named results>},
+  "setup_ms": <consumer setup>, "producer_ms": <seed>, "wall_ms": <whole consumer>,
+  "verdict": "pass", "coverage": {
+    "inventory": {"hash": "<SHA-256>", "size": <serialized bytes>},
+    "test_results": {"hash": "<SHA-256>", "size": <serialized bytes>},
+    "launched": <actual fresh harness launches>, "test_count": <actual named results>
+  }, "cache": null
+}
+```
+
+Derive case fields from **each run**, not by stamping the Cargo identity onto all four. `workload` hashes the exact same sanitized manifest bytes (include the logical command, selected members/targets, edit or parent state and pinned four-arm protocol). Use lowercase hex IDs and `empty` or `retained`. A `pass` requires exit zero, at least one executed, passing test and coverage of the planned suite. Match Kiri's `metrics.inventory`: hash the sorted set of Cargo artifact identities as in [`src/cargo.rs`](../src/cargo.rs), using the same logical `/src` and `/target` paths. Use the proof receipt's `test_count` and `test_results`: `Blob::of` of sorted named harness result lines from **this execution**, not discovery output or cached stdout. `launched` counts fresh processes, not the number of binaries on disk.
+
+| Arm / observation | `cache` projection |
+| --- | --- |
+| Cargo | `null`. A retained Cargo no-op is not a cache hit. |
+| Local or shared Kiri final hit | First use [`proof trial` and `proof compare WRITER READER`](../examples/proof.rs) to verify publication/restore parity within that arm. Use `kind: "hit"` from `metrics.outcome`; copy `role`, `compiles`, `probes`, `unit_reads`, `payload_objects`, `manifest_bytes`, `payload_bytes`, `requested_bytes`. From `metrics.storage` copy `lookup_attempts`, `read_attempts`, `cas_download_bytes`, `cas_upload_bytes`, `rpcs`, and, for shared storage, `write_attempts` and `ac_updates` into `storage`. This comparison requires a full reader payload restore, not retained-output verification. Don't match internal Kiri recipe IDs across different backends/binaries. |
+| Kiri reader miss | `{"kind":"reader-cache-miss"}` only for the proof's authenticated `miss` verdict (`metrics.reason == "reader-cache-miss"`), never a transport or validation failure. Use row verdict `miss` if terminal; use `pass` with fresh coverage if the predeclared fallback completed the workload. |
+| Reclient | `{"kind":"actions","hits":H,"misses":M,"remote_executions":0}` from invocation-scoped action records. Count verified cache-served outputs and actual lookup misses, not retry RPCs or local target freshness. Mixed hits/misses are normal; **these are action counts, not whole-workload hits**. Missing logs are not zeroes. |
+
+Use row verdict `failed` for any other unsuccessful attempt, including a failed test after a valid restore. For both `miss` and `failed`, omit `coverage`; keep actual wall/setup/producer times and any known cache evidence. If seeding fails before a consumer starts, use `failed`, charge the producer, and record zero consumer wall/setup. `cache: null` on a failed arm means unobserved, not a hit or miss. A successful command without fresh evidence is **invalid**, not a timing sample. Project only the fields above. Keep logs, paths, hostnames, endpoints, keys and retain tokens out of the input. The reducer checks consistency, not the provenance of an external clock or log.
+
+### Generate the report
+
+From the Kiri checkout on the runner, with Rust 1.94.0 and locked crates already installed:
+
+```sh
+cargo +1.94.0 test --locked --offline --example compare
+cargo +1.94.0 run --locked --offline --example compare < "$STUDY_JSON" > "$REPORT_JSON"
+```
+
+`attempted_blocks` includes every submitted quartet. Costs and miss/failure counts cover **all attempts**. `miss_affected_wall_ms` is whole consumer wall for attempts with any observed miss, not time spent looking up keys; like `failed_wall_ms` and `all_setup_ms`, it overlaps `all_consumer_wall_ms`. Only `all_pass_blocks` contribute timings and ratios: each distribution gives `n`, min, median and max (`n: 0` means no comparison). Ratios divide Cargo by the arm **within each trial** before summarizing. `paired_cargo_over_arm` uses consumer wall including setup; `paired_cargo_over_arm_with_producer` charges one producer plus one consumer on both sides. Report both alongside failures and misses; a fast surviving subset isn't the time to deliver every requested result.
