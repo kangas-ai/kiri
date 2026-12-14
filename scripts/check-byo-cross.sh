@@ -55,6 +55,15 @@ if trial "$work/missing-cache" > "$work/missing" 2>&1; then
 fi
 grep -F 'cannot launch x86_64-w64-mingw32-gcc' "$work/missing" || { cat "$work/missing" >&2; exit 1; }
 [[ -z $(find "$work/missing-cache" -type f \( -name byo-cross -o -name '*.exe' \) -print -quit) ]]
+# This exact runner table is inactive for native Linux in the companion trial,
+# but active when WASI is selected. Refuse at admission, not later for lack of std.
+printf '%s\n' '[target.wasm32-wasip1]' "runner='./probe-runner'" > .cargo/config.toml
+mkdir "$work/wasi-cache"
+toolpath="$bin:$work/cli:/usr/bin:/bin"
+status=0
+clean cargo kiri local --cargo-owned "$work/wasi-cache" build --target wasm32-wasip1 > "$work/wasi" 2>&1 || status=$?
+[[ $status == 1 && -z $(find "$work/wasi-cache" -mindepth 1 -print -quit) ]]
+grep -F 'unsupported root Cargo config' "$work/wasi" || { cat "$work/wasi" >&2; exit 1; }
 cd "$out"
 for exe in cargo-{old,new}.exe kiri-{old,new}.exe; do
   x86_64-w64-mingw32-objdump -f "$exe" | grep 'file format pei-x86-64'
