@@ -6,7 +6,7 @@ The first milestone is simple: edit a checkout, run a test twice, and know why K
 
 | Workflow | Public client | Limit |
 | --- | --- | --- |
-| Build Kiri and run regular tests | Tested on Linux ARM64, Rust 1.94.0 | Other platforms haven't been qualified. |
+| Build Kiri and run regular tests | Linux ARM64 and x86-64, pinned Rust and minimum 1.94 | SDK qualification is separate. |
 | Local disk cache | [Local checkout](docs/checkout.md) or `offline-proof` | Only the sandbox fixture requires a manually prepared [SDK](docs/sdk.md) and sandbox. |
 | Workspace `build`, `check`, `test` | Selected requests on configured runners | Uses a configured snapshot, not live checkout edits. Full workspace test parity remains open. |
 | Per-unit reuse | Experimental `--kiri-units` | Restricted native `test --lib` with selected library dependencies. |

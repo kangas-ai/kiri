@@ -59,8 +59,8 @@ fn configuration(root: &Path) -> Result<()> {
     Ok(())
 }
 
-fn cargo() -> Command {
-    let mut cmd = Command::new("cargo");
+fn host_tool(name: &str) -> Command {
+    let mut cmd = Command::new(name);
     cmd.kill_on_drop(true).env_clear();
     for key in [
         "PATH",
@@ -136,7 +136,7 @@ fn sources(root: &Path, dir: &Path, files: &mut BTreeMap<PathBuf, Blob>) -> Resu
 async fn identity(root: &Path) -> Result<String> {
     let manifest = root.join("Cargo.toml");
     ensure!(manifest.symlink_metadata()?.is_file(), "not a package root");
-    let metadata = cargo()
+    let metadata = host_tool("cargo")
         .args(["metadata", "--offline", "--format-version=1", "--no-deps"])
         .output()
         .await?;
@@ -169,7 +169,7 @@ async fn identity(root: &Path) -> Result<String> {
         if name == "Cargo.lock" && absent(&path) {
             // As with Cargo itself, allow first use in a newly-created crate.
             ensure!(
-                cargo()
+                host_tool("cargo")
                     .args(["generate-lockfile", "--offline"])
                     .output()
                     .await?
@@ -182,9 +182,16 @@ async fn identity(root: &Path) -> Result<String> {
         ensure!(meta.is_file() && meta.nlink() == 1, "aliased package input");
         files.insert(PathBuf::from(name), Blob::read(fs::File::open(path)?)?);
     }
-    let version = cargo().arg("-Vv").output().await?;
-    ensure!(version.status.success(), "Cargo version unavailable");
-    Ok(Blob::of(&("kiri/host-target/1", root, files, version.stdout))?.hash)
+    let version = |name: &'static str| async move {
+        let report = host_tool(name).arg("-Vv").output().await?;
+        ensure!(
+            report.status.success() && !report.stdout.is_empty(),
+            "{name} version unavailable"
+        );
+        Ok::<_, anyhow::Error>(report.stdout)
+    };
+    let (cargo, rustc) = tokio::try_join!(version("cargo"), version("rustc"))?;
+    Ok(Blob::of(&("kiri/host-target/2", root, files, cargo, rustc))?.hash)
 }
 
 pub async fn run(args: &[String]) -> Result<bool> {
@@ -219,7 +226,7 @@ pub async fn run(args: &[String]) -> Result<bool> {
     let mut scratch = None;
     let (mode, target) = match identity(&root).await {
         Ok(id) => {
-            let target = cache.join(format!("host-v1-{id}"));
+            let target = cache.join(format!("host-v2-{id}"));
             let mode = match fs::DirBuilder::new().mode(0o700).create(&target) {
                 Ok(()) => "cold",
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => "retained",
@@ -240,7 +247,7 @@ pub async fn run(args: &[String]) -> Result<bool> {
     // Always invoke Cargo, even for an existing target. Cargo validates fingerprints,
     // owns target locking and runs tests. A directory is not evidence of a hit.
     eprintln!("KIRI local {mode} target={target:?}");
-    let status = cargo()
+    let status = host_tool("cargo")
         .arg(op)
         .arg("--offline")
         .arg("--target-dir")
