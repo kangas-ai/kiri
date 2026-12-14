@@ -298,6 +298,14 @@ fn compare(rows: &[Row]) -> Result<Value> {
                 miss_wall_ms += u64::from(r.wall_ms);
             }
         }
+        let paired = |baseline: Arm, cost: fn(&Row) -> u64| {
+            distribution(
+                matched
+                    .iter()
+                    .map(|b| cost(b[&baseline]) as f64 / cost(b[&arm]) as f64),
+            )
+        };
+        let consumer = |row: &Row| u64::from(row.wall_ms);
         arms.push(json!({
             "arm":arm, "attempts":blocks.len(),
             "terminal_misses":attempts().filter(|r| r.verdict == Verdict::Miss).count(), "terminal_miss_wall_ms":spend(Verdict::Miss),
@@ -310,8 +318,10 @@ fn compare(rows: &[Row]) -> Result<Value> {
             "all_producer_ms":attempts().map(|r| u64::from(r.producer_ms)).sum::<u64>(),
             "all_consumer_wall_ms":attempts().map(|r| u64::from(r.wall_ms)).sum::<u64>(),
             "matched_wall_ms":distribution(matched.iter().map(|b| f64::from(b[&arm].wall_ms))),
-            "paired_cargo_over_arm":distribution(matched.iter().map(|b| f64::from(b[&Cargo].wall_ms)/f64::from(b[&arm].wall_ms))),
-            "paired_cargo_over_arm_with_producer":distribution(matched.iter().map(|b| b[&Cargo].seeded_ms() as f64/b[&arm].seeded_ms() as f64)),
+            "paired_cargo_over_arm":paired(Cargo, consumer),
+            "paired_cargo_over_arm_with_producer":paired(Cargo, Row::seeded_ms),
+            "paired_reclient_over_arm":paired(Reclient, consumer),
+            "paired_reclient_over_arm_with_producer":paired(Reclient, Row::seeded_ms),
         }));
     }
     Ok(
@@ -349,6 +359,20 @@ mod tests {
 
     fn report(rows: Vec<Value>) -> Result<Value> {
         compare(&serde_json::from_value::<Vec<Row>>(Value::Array(rows))?)
+    }
+
+    #[test]
+    fn reclient_comparison_counts_the_cost_of_seeding_both_arms() -> Result<()> {
+        let mut rows = block(1);
+        rows[2]["wall_ms"] = json!(60);
+        let r = report(rows)?;
+        let shared = &r["arms"][3];
+        assert_eq!(shared["paired_reclient_over_arm"]["median"], json!(3.0));
+        assert_eq!(
+            shared["paired_reclient_over_arm_with_producer"]["median"],
+            json!(1.5)
+        );
+        Ok(())
     }
 
     #[test]
