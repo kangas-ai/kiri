@@ -50,6 +50,7 @@ async fn trial(store: &Fake, forced: bool, cached: bool, submits: &Cell<u32>) ->
         path: "out",
         pin: &pin,
         skip: forced,
+        executable: false,
         graph: true,
     };
     let (_, info) = resolve(store, &action, spec, |_s| {

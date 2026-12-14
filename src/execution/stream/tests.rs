@@ -207,6 +207,16 @@ fn requires_disposition_service_status_compiler_success_exact_output_and_control
     .is_err());
     let result = good.result.clone().unwrap();
     let file = result.files[0].clone();
+    let harness = Spec {
+        path: "error_tests",
+        executable: true,
+        ..Spec::single(Trial::Execute, &obj)
+    };
+    let mut binary = result.clone();
+    binary.files[0].path = harness.path.into();
+    assert!(verified(binary.clone(), harness).is_err());
+    binary.files[0].is_executable = true;
+    assert_eq!(verified(binary, harness).unwrap(), obj);
     let check = |r| {
         run(w::ExecuteResponse {
             result: Some(r),
@@ -277,6 +287,7 @@ fn graph_eviction_only_recognizes_structured_missing_and_refuses_inline_artifact
         path: OUTPUT,
         pin: &obj,
         skip: false,
+        executable: false,
         graph: true,
     };
     let subject = format!("blobs/{}/{}", obj.hash, obj.size);

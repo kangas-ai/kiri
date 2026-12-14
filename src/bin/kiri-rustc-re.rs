@@ -8,10 +8,12 @@ fn main() -> std::process::ExitCode {
 #[cfg(not(feature = "offline-proof"))]
 #[tokio::main(worker_threads = 2)]
 async fn main() -> std::process::ExitCode {
-    use cargo_kiri::execution::{run, run_graph, Trial, Variant};
+    use cargo_kiri::execution::{cargo_final, run, run_graph, Trial, Variant};
     use std::process::ExitCode;
     let mut args = std::env::args_os().skip(1);
     let result = match (args.next().as_deref().and_then(|a| a.to_str()), args.next()) {
+        (Some("cargo-final-plan"), None) => cargo_final(false).await,
+        (Some("cargo-final-execute"), None) => cargo_final(true).await,
         (Some("execute"), None) => run(Trial::Execute).await,
         (Some("warm"), None) => run(Trial::Warm).await,
         (Some("expect-cache-hit"), None) => run(Trial::ExpectCacheHit).await,
@@ -19,7 +21,7 @@ async fn main() -> std::process::ExitCode {
         (Some("graph-warm"), None) => run_graph(Variant::Warm).await,
         (Some("graph-leaf"), None) => run_graph(Variant::Leaf).await,
         _ => {
-            eprintln!("usage: kiri-rustc-re execute | warm | expect-cache-hit | graph-base | graph-warm | graph-leaf");
+            eprintln!("usage: kiri-rustc-re execute | warm | expect-cache-hit | graph-base | graph-warm | graph-leaf | cargo-final-plan | cargo-final-execute");
             return ExitCode::from(2);
         }
     };

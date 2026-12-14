@@ -1,6 +1,6 @@
 # Single-rustc remote execution trial
 
-This standalone driver resolves fixed rustc actions (single or graph), not a Cargo build. Normal `cargo kiri` remains storage-only; there is no runtime switch, lookup miss or error that redirects its requests to a worker. `kiri-rustc-re` requires the `remote-execution` Cargo feature, separate operator policy and an explicit trial argument. An `offline-proof` build cannot run it live. No new crates or lock regeneration.
+This standalone driver resolves fixed rustc fixtures and an opt-in [observed Cargo final link](#nativelink-cargo-final-link), not a Cargo build. Normal `cargo kiri` remains storage-only; there is no runtime switch, lookup miss or error that redirects its requests to a worker. `kiri-rustc-re` requires the `remote-execution` Cargo feature, separate operator policy and an explicit trial argument. An `offline-proof` build cannot run it live. No new crates or lock regeneration.
 
 ## Gates before a live trial
 
@@ -153,3 +153,105 @@ jq -es '
 Require server evidence matching each operation name hash, action digest and time window: six worker starts on base (one shared); six AC reads and **zero** submissions/worker starts on warm; four changed-leaf starts and **no** shared/right submission/start on the changed-leaf run. Inspect start/end times for actual independent branch overlap; client frontier depth does not prove worker concurrency. Match the client identity's sole BatchRead to `answer.o` in each run, no ByteStream read, no intermediate download and no AC update. Worker-side operand reads are expected. Compare final SHA-256 **and size** to the independent controls. Client counters measure logical verified payloads, not network bytes or server behavior.
 
 **Eviction, not fallback.** The client probes CAS for known prerequisite outputs before a consumer and for `answer.o` before retrieval. A submission rejected with structured REAPI `FAILED_PRECONDITION` can trigger repair only for `MISSING blobs/<hash>/<size>` entries in that action's own closure, all reconfirmed by `FindMissingBlobs`. A final per-item NotFound also requires confirmation. Local closure blobs are restaged; missing producer blobs cause forced producer execution and the original control digest is still required. Admission pauses, in-flight results are drained, and reports are combined before repair. A stale AC payload found during initial lookup is recorded as `client_ac=evicted` and permits only one forced submission in that resolution; this is separate from scheduler repair rounds. Maximum two scheduler repair rounds per graph, ten-minute overall budget, original per-RPC/action limits. Generic preconditions, loss of a known operation, integrity, authorization, transport ambiguity or repeat eviction beyond budget fail closed. An aborted graph may leave already submitted work running. A clean qualification receipt must have **no repairs**; qualify eviction separately with the credential-free synthetic regression tests, not by deleting live objects or changing endpoint permissions.
+
+## NativeLink Cargo final link
+
+**Qualification pending.** `cargo-final-plan` and `cargo-final-execute` target only the
+`nativelink-error/tests/error_tests.rs` libtest executable. Dependencies are prebuilt. There is
+no remote Cargo graph, remote test execution, or latency comparison here. This repository does
+not ship an observed NativeLink command, externs, executable pin, or Bazel result. Do not
+substitute the graph fixture, synthesize argv, or infer a Bazel label from the filename.
+
+1. On the authorized native Linux/aarch64 runner, from the pinned Kiri checkout with its
+   offline toolchain/deps, run `python3 -I scripts/test_cargo_observe.py`, then the two
+   `cargo test` commands and release build at the top of this document. Keep `Cargo.lock`
+   unchanged. Record the release binary digest; use its absolute path as `$BIN`.
+2. In a separate credential-free, networkless sandbox, use the **same reviewed NativeLink
+   revision and source SHA-256 as the Bazel arm**. Record revision, clean tree, lockfile and
+   vendored dependency pins, profile/features, explicit target `aarch64-unknown-linux-gnu`,
+   actual `cargo -Vv` and `rustc -vV`. Require the verified SDK+runtime to include matching
+   std, loader, system libraries and default linker (unlike the object fixture). Both control
+   and worker must support a no-environment rustc link at `/opt/rust/bin/rustc` with
+   `--sysroot=/opt/rust`. Treat proc macros as executable code: review and pin their origin,
+   bytes and runtime dependencies. No secrets, writable SDK, ambient config, nested wrappers,
+   network or arbitrary checkout code on the execution client. The observer isn't a Cargo
+   sandbox. Audit Cargo config/build scripts before even preparing local dependencies.
+3. Prepare the real package's test dependencies with the approved SDK and **identical** Cargo
+   settings. In disposable scratch retain the dependency/fingerprint state, making only the
+   final test target stale. Use immutable, verified inputs. Establish the exact metadata probes
+   your Cargo needs and compiler/cwd from the trusted local build. Write private `REVIEW.json`
+   with exactly `cwd`, `compiler`, `source` (canonical absolute paths), `source_sha256`,
+   `sdk_sha256`, `deps` (absolute file path to lowercase SHA-256), `probes` (arrays of exact
+   metadata-only arguments). Review *every* `-L dependency` entry, including transitives;
+   `.d` and `.rmeta` siblings must also be explicitly pinned and approved for upload. Basenames
+   must be unique; a merged `deps/` must resolve identically. Other entries or build steps,
+   hidden file/env inputs (`include!`, `env!`, macro reads), unmodeled native libraries or
+   unsupported flags are stop conditions. Never edit a live dependency directory to pass.
+4. From the approved NativeLink workspace, with the same explicit Cargo profile/features,
+   `CARGO_TARGET_DIR`, `CARGO_HOME`, `CARGO_INCREMENTAL=0` and canonical `RUSTC` as preparation,
+   run the following. `$WRAPPER` is the absolute installed `scripts/cargo_observe.py` from
+   the pinned Kiri source, `$STATE` a new absolute private path outside the checkout. The
+   example uses the default test profile/features; if those do not match Bazel, stop and
+   reconcile the workload. Keep Cargo stderr private (it may print raw argv).
+
+   ```sh
+   umask 077
+   "$WRAPPER" init "$STATE" "$REVIEW"
+   KIRI_OBSERVE_STATE="$STATE" RUSTC_WRAPPER="$WRAPPER" cargo test \
+     --locked --offline --no-run --target aarch64-unknown-linux-gnu \
+     -p nativelink-error --test error_tests
+   ```
+
+   Cargo must **fail** because the wrapper returned 86 rather than compiling. After Cargo
+   exits and all wrappers drain, require exactly one matching candidate and no refusal. Review
+   candidate argv against the actual successful control build, exact externs, proc macros,
+   SDK, and effective environment. If any assumption is unproved, discard the session.
+   `"$WRAPPER" finish "$STATE" "$REVIEWED_CANDIDATE_SHA256"` publishes `observation.json`;
+   that digest is the operator's reviewed candidate pin, not authorization to run. No final
+   invocation (fresh target), other required compile, or unsupported probe means no capture.
+5. Independently provision the verified SDK route, existing fixture control and mTLS role
+   above. Root-install the approved private observation bytes as
+   `/etc/kiri-rustc-re/cargo-observation.json` and source/dependency **regular copies**, each
+   named by its lowercase SHA-256 in `/etc/kiri-rustc-re/cargo-blobs/`. Same ownership and
+   no-write rules as policy; no symlinks/hardlinks to writable checkout files. Nothing scans
+   a checkout at plan/execute time. Add `cargo_final` to `policy.json` with `observation`
+   set to the exact observation `{ "hash": ..., "size": ... }` and `action`, `executable`
+   omitted. As the unprivileged client, `env -i "$BIN" cargo-final-plan > "$E/plan.json"`
+   must succeed without service access. Inspect the normalized **array** of arguments, root,
+   command, SDK property and action digest. Only the single link output is requested, not
+   Cargo diagnostics/dep-info; source, search and output paths are normalized. Never feed
+   raw observed argv to a shell. Unsupported shape is a missing contract, not a local fallback.
+6. In an independent credential-free control sandbox of the *exact* worker SDK/runtime, put
+   just the reviewed source at `nativelink-error/tests/error_tests.rs` and each pinned file
+   at `deps/<basename>`, verify hashes, and use that root as cwd. Replay the reviewed plan
+   with an empty environment and no shell interpretation:
+
+   ```sh
+   python3 -I -c 'import json,os,sys; a=json.load(open(sys.argv[1]))["arguments"]; os.execve(a[0],a,{})' "$E/plan.json"
+   sha256sum error_tests; stat -c %s error_tests
+   ./error_tests --list; ./error_tests
+   ```
+
+   Repeat in a clean matching sandbox, including stable execroot mapping. Require reproducible
+   executable hash+size and the same nonempty test names/outcomes as the original successful
+   Cargo test harness. Record both. Root-install **only then** the reviewed `plan.action`
+   digest in `cargo_final.action` and the independent binary hash+size in
+   `cargo_final.executable`. Never learn the control pin from the RE response.
+7. On the authorized client only, in the agreed service window, run once:
+
+   ```sh
+   env -i "$BIN" cargo-final-execute > "$E/receipt.json"
+   jq -es '.[0] as $p | .[1] | .action==$p.action and .input_root==$p.input_root and
+     .command==$p.command and .action_platform==$p.action_platform and .observation==$p.observation and
+     .scope=="cargo-final-link-prebuilt-dependencies" and .output_path=="error_tests" and
+     .execute_calls==1 and .resolution.client_ac=="bypassed" and .resolution.skip_cache_lookup==true and
+     .resolution.server_cached_result==false' "$E/plan.json" "$E/receipt.json"
+   ```
+
+   Compare `verified_output` to the independent pin and correlate operation hash/action with
+   **one actual SDK worker start**. The client downloads and hashes the executable in scratch;
+   it does not run or export service-returned code. Separately require the Bazel RE run's
+   *actual* label/action log, same pinned source, matching target/compiler/platform, reviewed
+   features/dependencies and identical test inventory/outcomes; exclude local fallback and
+   cache-only results. If Bazel or Cargo evidence is missing, report that arm unqualified.
+   Even with both receipts this is a final compiler-action comparison, **not cold graph parity**.

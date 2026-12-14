@@ -1,6 +1,7 @@
 //! Feature-gated, fixed rustc fixture only. No Cargo request can select this path.
 mod action;
 mod cache;
+mod cargo_final;
 mod graph;
 pub use graph::{run_graph, Variant};
 mod stream;
@@ -34,6 +35,16 @@ struct Policy {
     worker_sdk_sha256: Option<String>,
     expected_object: Blob,
     graph: Option<graph::Pins>,
+    cargo_final: Option<CargoPins>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CargoPins {
+    observation: Blob,
+    // Absent while preparing independent controls; neither alone authorizes execution.
+    action: Option<Blob>,
+    executable: Option<Blob>,
 }
 
 // Independently installed by the operator only after verifying the immutable SDK and
@@ -185,18 +196,95 @@ async fn stage(cas: &Remote, dir: &Path, inputs: &action::Inputs) -> Result<()> 
 pub async fn run(trial: Trial) -> Result<Value> {
     let (policy, platform) = load_policy()?;
     let inputs = action::fixture(&platform);
+    let spec = stream::Spec::single(trial, &policy.expected_object);
+    resolve_single(
+        &policy,
+        platform,
+        inputs,
+        spec,
+        matches!(trial, Trial::ExpectCacheHit),
+    )
+    .await
+}
+
+/// One final link only. Plan is local and never connects; execute has no fallback.
+pub async fn cargo_final(execute: bool) -> Result<Value> {
+    let (policy, platform) = load_policy()?;
+    let sdk = policy
+        .worker_sdk_sha256
+        .as_deref()
+        .context("Cargo requires verified SDK route")?;
+    let pins = policy
+        .cargo_final
+        .as_ref()
+        .context("missing Cargo approval")?;
+    let bytes =
+        operator_file("cargo-observation.json").context("load reviewed Cargo observation")?;
+    ensure!(
+        Blob::bytes(&bytes) == pins.observation,
+        "Cargo observation mismatch"
+    );
+    let observation: cargo_final::Observation =
+        serde_json::from_slice(&bytes).context("decode Cargo observation")?;
+    let inputs = observation
+        .build(&platform, sdk, |digest| {
+            auth::trusted_bytes(
+                &Path::new(ROOT).join("cargo-blobs").join(digest),
+                cargo_final::MAX_BYTES as u64 + 1,
+                false,
+            )
+        })
+        .context("construct reviewed Cargo action")?;
+    if !execute {
+        return Ok(
+            json!({"scope":"cargo-final-link-plan", "command":inputs.command, "action":inputs.action, "input_root":inputs.root,
+            "arguments":observation.arguments(sdk)?, "observation":pins.observation, "action_platform":platform.properties}),
+        );
+    }
+    ensure!(
+        pins.action.as_ref() == Some(&inputs.action),
+        "Cargo action not approved"
+    );
+    let pin = pins
+        .executable
+        .as_ref()
+        .context("missing executable control")?;
+    pin.validate()?;
+    ensure!(
+        (1..=256 << 20).contains(&pin.size),
+        "invalid executable size"
+    );
+    let spec = stream::Spec {
+        path: cargo_final::OUTPUT,
+        pin,
+        skip: true,
+        graph: false,
+        executable: true,
+    };
+    let mut result = resolve_single(&policy, platform, inputs, spec, false).await?;
+    result["scope"] = json!("cargo-final-link-prebuilt-dependencies");
+    result["observation"] = json!(pins.observation);
+    Ok(result)
+}
+
+async fn resolve_single(
+    policy: &Policy,
+    platform: wire::Platform,
+    inputs: action::Inputs,
+    spec: stream::Spec<'_>,
+    expect_hit: bool,
+) -> Result<Value> {
     let tmp = tempfile::Builder::new()
         .prefix("kiri-re-")
         .tempdir_in("/var/tmp")
         .context("allocate scratch")?;
-    let channel = connect(&policy).await?;
+    let channel = connect(policy).await?;
     let cas = Remote::from_channel(channel.clone(), &policy.instance, true);
     let dest = tmp.path().join("verified-object");
     let view = cache::View {
         cas: &cas,
         final_path: Some(&dest),
     };
-    let spec = stream::Spec::single(trial, &policy.expected_object);
     let (storage, dir, plan, scope) = (&cas, tmp.path(), &inputs, &policy.instance);
     let (output, evidence) = cache::resolve(&view, &inputs.action, spec, |spec| async move {
         stage(storage, dir, plan).await?;
@@ -214,7 +302,7 @@ pub async fn run(trial: Trial) -> Result<Value> {
             .context("verify CAS output")?;
     }
     ensure!(
-        !matches!(trial, Trial::ExpectCacheHit) || evidence.server_cached_result != Some(false),
+        !expect_hit || evidence.server_cached_result != Some(false),
         "expected cache hit"
     );
     Ok(
@@ -222,7 +310,7 @@ pub async fn run(trial: Trial) -> Result<Value> {
               "physical_worker_starts":null, "worker_image":policy.worker_image, "instance":policy.instance,
               "action_platform":platform.properties,
               "command":inputs.command, "input_root":inputs.root, "action":inputs.action,
-              "output_path":action::OUTPUT, "verified_output":output, "cas":cas.stats()}),
+              "output_path":spec.path, "verified_output":output, "cas":cas.stats()}),
     )
 }
 
@@ -242,6 +330,7 @@ mod tests {
             worker_sdk_sha256: None,
             expected_object: Blob::bytes(b"control"),
             graph: None,
+            cargo_final: None,
         }
     }
 

@@ -9,10 +9,13 @@ pub fn operator_file(root: &Path, file: &str) -> Result<Vec<u8>> {
             || (cfg!(all(
                 feature = "remote-execution",
                 not(feature = "offline-proof")
-            )) && file == "sdk-route.json"),
+            )) && matches!(file, "sdk-route.json" | "cargo-observation.json")),
         "unknown operator file"
     );
-    let path = root.join(file);
+    trusted_bytes(&root.join(file), 128 * 1024, file == "client.key")
+}
+
+pub(crate) fn trusted_bytes(path: &Path, limit: u64, secret: bool) -> Result<Vec<u8>> {
     ensure!(path.canonicalize()? == path, "policy alias");
     for node in path.ancestors() {
         let meta = node.symlink_metadata()?;
@@ -22,11 +25,8 @@ pub fn operator_file(root: &Path, file: &str) -> Result<Vec<u8>> {
         );
     }
     let meta = path.metadata()?;
-    ensure!(
-        meta.is_file() && meta.len() < 128 * 1024,
-        "bad policy input"
-    );
-    if file == "client.key" {
+    ensure!(meta.is_file() && meta.len() < limit, "bad policy input");
+    if secret {
         ensure!(meta.mode() & 0o007 == 0, "public key material");
     }
     Ok(fs::read(path)?)

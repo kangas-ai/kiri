@@ -80,6 +80,7 @@ pub(super) struct Spec<'a> {
     pub pin: &'a Blob,
     pub skip: bool,
     pub graph: bool,
+    pub executable: bool,
 }
 impl<'a> Spec<'a> {
     pub(super) fn single(trial: Trial, pin: &'a Blob) -> Self {
@@ -87,6 +88,7 @@ impl<'a> Spec<'a> {
             path: OUTPUT,
             pin,
             skip: matches!(trial, Trial::Execute),
+            executable: false,
             graph: false,
         }
     }
@@ -162,7 +164,7 @@ pub(super) fn verified(mut result: w::ActionResult, spec: Spec<'_>) -> Result<Bl
     );
     let file = result.files.pop().unwrap();
     ensure!(
-        file.path == spec.path && !file.is_executable,
+        file.path == spec.path && file.is_executable == spec.executable,
         "unexpected output file"
     );
     let digest = Digest::parse(file.digest)?;

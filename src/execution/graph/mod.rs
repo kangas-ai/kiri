@@ -149,6 +149,7 @@ impl Worker for Live<'_> {
         let spec = stream::Spec {
             path: &path,
             pin: &self.pins[&unit],
+            executable: false,
             graph: true,
             skip: force || self.variant == Variant::Base,
         };
