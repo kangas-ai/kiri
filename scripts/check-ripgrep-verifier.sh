@@ -39,7 +39,7 @@ suite() {
             reader) check='.outcome == "hit" and .compiles == 0 and .probes == 0 and .launched == 1' ;;
         esac
         jq -e ".passed == true and ($check)" "$logs/$label.json" >/dev/null
-        LC_ALL=C grep -E '^test [^ ]+ \.\.\. ok$' "$logs/$label.out" | LC_ALL=C sort >"$logs/$label.names"
+        LC_ALL=C grep -E '^test [^ ]+( - should panic)? \.\.\. ok$' "$logs/$label.out" | LC_ALL=C sort >"$logs/$label.names"
         [[ $(uniq "$logs/$label.names" | wc -l) -eq $count && $(wc -l <"$logs/$label.names") -eq $count ]]
         cmp "$logs/$suite-control.names" "$logs/$label.names"
     done
