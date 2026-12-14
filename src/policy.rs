@@ -73,6 +73,8 @@ pub struct Policy {
     pub generated_dirs: Vec<String>,
     #[serde(default)]
     pub commit_env: Option<String>,
+    #[serde(default, deserialize_with = "crate::test_cache::declared")]
+    pub test_cache: Option<crate::test_cache::TestCache>,
     pub role: String,
     #[cfg(not(feature = "offline-proof"))]
     endpoint: String,
@@ -98,6 +100,8 @@ struct OfflineStamp {
     generated_dirs: Vec<String>,
     #[serde(default)]
     commit_env: Option<String>,
+    #[serde(default, deserialize_with = "crate::test_cache::declared")]
+    test_cache: Option<crate::test_cache::TestCache>,
 }
 
 #[cfg(feature = "offline-proof")]
@@ -109,6 +113,7 @@ fn offline_stamp() -> Result<OfflineStamp> {
             jobs: 3,
             generated_dirs: vec![],
             commit_env: None,
+            test_cache: None,
         });
     };
     // Provision separately from source. Do not accept secrets, endpoints or keys.
@@ -150,6 +155,7 @@ impl Policy {
             scope: "offline/cargo-demand".into(),
             generated_dirs: stamp.generated_dirs,
             commit_env: stamp.commit_env,
+            test_cache: stamp.test_cache,
             role: std::env::var("KIRI_PROOF_ROLE")?,
             jobs: stamp.jobs,
             comparison: None,
@@ -335,6 +341,26 @@ pub fn sandbox(
     build: bool,
     extra: &BTreeMap<String, String>,
 ) -> Result<Command> {
+    sandbox_inner(p, work, cwd, build, extra, false)
+}
+
+pub fn test_sandbox(
+    p: &Policy,
+    work: &Path,
+    cwd: &str,
+    extra: &BTreeMap<String, String>,
+) -> Result<Command> {
+    sandbox_inner(p, work, cwd, false, extra, p.test_cache.is_some())
+}
+
+fn sandbox_inner(
+    p: &Policy,
+    work: &Path,
+    cwd: &str,
+    build: bool,
+    extra: &BTreeMap<String, String>,
+    test_cache: bool,
+) -> Result<Command> {
     ensure!(
         cwd == "/src"
             || cwd.starts_with("/src/")
@@ -407,6 +433,17 @@ pub fn sandbox(
             }
         }
     }
+    if test_cache {
+        // /pilot is a trusted, read-only overlay. Reserve the destination there,
+        // never in a directory writable by the harness or a build script.
+        let dest = work.join(crate::test_cache::SOURCE);
+        if !dest.exists() {
+            fs::create_dir(&dest)?;
+        }
+        cmd.arg("--ro-bind")
+            .arg(Path::new(SDK).join(crate::test_cache::SOURCE))
+            .arg(crate::test_cache::DEST);
+    }
     cmd.arg("--clearenv");
     let mut env: BTreeMap<String, String> = [
         ("PATH", "/pilot:/opt/rust/bin:/usr/bin:/bin"),
@@ -433,6 +470,9 @@ pub fn sandbox(
     }
     env.insert("CARGO_BUILD_JOBS".into(), p.jobs.to_string());
     env.extend(extra.clone());
+    if test_cache {
+        env.insert("XDG_CACHE_HOME".into(), crate::test_cache::DEST.into());
+    }
     for (k, v) in env {
         cmd.arg("--setenv").arg(k).arg(v);
     }
