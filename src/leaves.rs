@@ -119,9 +119,8 @@ fn member_files(argv: &str, member: &str) -> Option<[String; 3]> {
         }
     }
     let call = shape::call(&args)?;
-    if call.source != PathBuf::from(format!("{member}/src/lib.rs"))
-        && call.source != PathBuf::from(format!("/src/{member}/src/lib.rs"))
-    {
+    let expected = format!("{member}/src/lib.rs");
+    if call.source.strip_prefix("/src").unwrap_or(&call.source) != Path::new(&expected) {
         return None;
     }
     if !call.names[2].starts_with(&format!("lib{}-", call.name)) {
