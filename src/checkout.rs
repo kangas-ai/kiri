@@ -238,6 +238,7 @@ pub async fn run(args: &[String]) -> Result<bool> {
                     | "--all-features"
                     | "--no-default-features"
                     | "--verbose"
+                    | "--message-format=json"
             )),
         "unsupported local operation or option"
     );

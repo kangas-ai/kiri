@@ -9,12 +9,24 @@ use std::{
 };
 
 fn invoke(root: &Path, cache: &Path, op: &str, code: i32, role: bool) -> Result<String> {
+    Ok(run(root, cache, op, code, role, &[])?.0)
+}
+
+fn run(
+    root: &Path,
+    cache: &Path,
+    op: &str,
+    code: i32,
+    role: bool,
+    flags: &[&str],
+) -> Result<(String, String)> {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_cargo-kiri"));
     cmd.current_dir(root)
         .env_clear()
         .args(["kiri", "local"])
         .arg(cache)
         .args([op, "--verbose"])
+        .args(flags)
         .env("KIRI_SENTINEL", "not-for-the-compiler");
     for key in ["PATH", "HOME", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN"] {
         if let Some(value) = std::env::var_os(key) {
@@ -31,7 +43,67 @@ fn invoke(root: &Path, cache: &Path, op: &str, code: i32, role: bool) -> Result<
         out.status.code() == Some(code),
         "unexpected local status: {log}"
     );
-    Ok(log.into_owned())
+    Ok((log.into_owned(), String::from_utf8(out.stdout)?))
+}
+
+// Only filenames in this build's library event count, never a cache-wide glob.
+fn verify_rlib(report: &str, source: &Path, target: &Path) -> Result<()> {
+    let mut found = false;
+    for line in report.lines() {
+        let msg: serde_json::Value = serde_json::from_str(line)?;
+        if msg["reason"] != "compiler-artifact"
+            || msg["target"]["name"] != "diskprobe"
+            || msg["target"]["src_path"].as_str().map(Path::new) != Some(source)
+            || msg["target"]["kind"] != serde_json::json!(["lib"])
+            || msg["profile"]["test"] != false
+        {
+            continue;
+        }
+        for name in msg["filenames"].as_array().into_iter().flatten() {
+            let Some(path) = name.as_str().map(Path::new) else {
+                continue;
+            };
+            if path.extension().is_some_and(|ext| ext == "rlib") {
+                ensure!(
+                    path.is_absolute() && path.canonicalize()?.starts_with(target),
+                    "reported library outside selected target: {path:?}"
+                );
+                let meta = path.metadata()?;
+                ensure!(meta.is_file() && meta.len() > 0, "not a library: {path:?}");
+                found = true;
+            }
+        }
+    }
+    ensure!(found, "Cargo did not report an rlib for {source:?}");
+    Ok(())
+}
+
+#[test]
+fn unrelated_or_stale_rlib_does_not_qualify() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let base = dir.path().canonicalize()?;
+    let target = base.join("selected");
+    let source = base.join("src/lib.rs");
+    let stale = target.join("debug/libdiskprobe.rlib");
+    fs::create_dir_all(stale.parent().unwrap())?;
+    fs::write(&stale, b"leftover")?;
+    let event = |src: &Path, file: &Path| {
+        serde_json::json!({"reason": "compiler-artifact", "profile": {"test": false},
+            "target": {"name": "diskprobe", "kind": ["lib"], "src_path": src},
+            "filenames": [file]})
+        .to_string()
+    };
+    let wrong = base.join("other/libdiskprobe.rlib");
+    fs::create_dir(wrong.parent().unwrap())?;
+    fs::write(&wrong, b"other target")?;
+    for report in [
+        event(&base.join("other/lib.rs"), &stale),
+        event(&source, &target.join("missing.rlib")),
+        event(&source, &wrong),
+    ] {
+        ensure!(verify_rlib(&report, &source, &target).is_err());
+    }
+    Ok(())
 }
 
 #[test]
@@ -64,7 +136,15 @@ fn checkout_dirty_retained_and_fallback() -> Result<()> {
     invoke(&root, &cache, "test", 1, true)?;
     ensure!(fs::read_dir(&cache)?.next().is_none());
     let test = |code| invoke(&root, &cache, "test", code, false);
-    ensure!(test(0)?.contains("local cold"));
+    let cold = test(0)?;
+    let entries = fs::read_dir(&cache)?.collect::<std::io::Result<Vec<_>>>()?;
+    ensure!(entries.len() == 1, "expected one initial target: {cold}");
+    let target = entries[0].path();
+    ensure!(
+        cold.lines()
+            .any(|l| l == format!("KIRI local cold target={target:?}")),
+        "{cold}"
+    );
     fs::write(root.join(".env"), "also ignored")?;
     let warm = test(0)?;
     ensure!(
@@ -83,10 +163,20 @@ fn checkout_dirty_retained_and_fallback() -> Result<()> {
     fs::remove_file(&leaf)?;
     test(101)?;
     fs::write(&leaf, original)?;
-    ensure!(invoke(&root, &cache, "build", 0, false)?.contains("local retained"));
-    ensure!(fs::read_dir(&cache)?
-        .flatten()
-        .any(|e| e.path().join("debug/libdiskprobe.rlib").is_file()));
+    let (build, report) = run(&root, &cache, "build", 0, false, &["--message-format=json"])?;
+    // The upstream runner uses --nocapture. Preserve both sides of the layout
+    // diagnosis even on success, before the fixture's temporary cache is removed.
+    eprintln!(
+        "initial target={target:?} legacy debug/libdiskprobe.rlib={}\n{build}{report}",
+        target.join("debug/libdiskprobe.rlib").is_file()
+    );
+    ensure!(
+        build
+            .lines()
+            .any(|l| l == format!("KIRI local retained target={target:?}")),
+        "build did not retain the initial target"
+    );
+    verify_rlib(&report, &root.join("src/lib.rs"), &target)?;
     let check_reason = |code, reason: &str| -> Result<String> {
         let log = invoke(&root, &cache, "check", code, false)?;
         let prefix = format!("KIRI local uncached reason={reason} target=");

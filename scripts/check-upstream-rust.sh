@@ -19,6 +19,10 @@ bin=$(rustc +"$channel" --print sysroot)/bin
 export PATH="$bin:/usr/bin:/bin" RUSTUP_TOOLCHAIN="$channel"
 cargo -vV
 rustc -vV
-"$suite" --ignored --exact checkout_dirty_retained_and_fallback --nocapture | tee "$lab/result"
-# libtest also exits zero when an exact filter no longer selects any test.
-grep -Fq 'test result: ok. 1 passed;' "$lab/result"
+# The real build logs its selected target, Cargo artifact events and legacy path
+# presence. Run the false-positive controls in the same qualification job.
+for probe in unrelated_or_stale_rlib_does_not_qualify checkout_dirty_retained_and_fallback; do
+    "$suite" --include-ignored --exact "$probe" --nocapture | tee "$lab/result"
+    # libtest also exits zero when an exact filter no longer selects any test.
+    grep -Fq 'test result: ok. 1 passed;' "$lab/result"
+done
