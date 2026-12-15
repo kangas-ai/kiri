@@ -236,6 +236,75 @@ fn checkout_input_mutations_match_clean_cargo() -> Result<()> {
 #[cfg(target_arch = "aarch64")]
 #[test]
 #[ignore = "requires pinned native ARM64 GNU Cargo and no runner policy"]
+fn native_archive_edit_matches_clean_cargo() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let base = tmp.path().canonicalize()?;
+    let root = base.join("project");
+    let cache = base.join("cache");
+    fs::create_dir_all(root.join("src"))?;
+    fs::create_dir(&cache)?;
+    fs::set_permissions(&cache, fs::Permissions::from_mode(0o700))?;
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname='native_probe'\nversion='0.1.0'\nedition='2021'\n",
+    )?;
+    fs::write(
+        root.join("Cargo.lock"),
+        "version=4\n[[package]]\nname='native_probe'\nversion='0.1.0'\n",
+    )?;
+    fs::write(
+        root.join("build.rs"),
+        r#"use std::{env, path::PathBuf, process::Command};
+fn main() {
+    println!("cargo:rerun-if-changed=value.c");
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    let obj = out.join("value.o");
+    assert!(Command::new("cc").args(["-c", "value.c", "-o"]).arg(&obj).status().unwrap().success());
+    assert!(Command::new("ar").arg("crs").arg(out.join("libvalue.a")).arg(obj).status().unwrap().success());
+    println!("cargo:rustc-link-search=native={}", out.display());
+    println!("cargo:rustc-link-lib=static=value");
+}"#,
+    )?;
+    fs::write(
+        root.join("src/lib.rs"),
+        r#"extern "C" { fn native_value() -> i32; }
+#[test] fn linked_value() {
+    std::fs::write("runs/linked_value", "ran").unwrap();
+    assert_eq!(unsafe { native_value() }, 41);
+}"#,
+    )?;
+    let trial = Trial {
+        root: &root,
+        cache: &cache,
+    };
+    let input = root.join("value.c");
+    let parent = "int native_value(void) { return 41; }\n";
+    let flags = ["-p", "native_probe", "--lib"];
+    let green = [("linked_value", "ok")];
+    fs::write(&input, parent)?;
+    let target = trial.compare(&flags, &green, None, "cargo-owned cold")?;
+    // Only the C source changes. A stale archive or test binary stays green.
+    fs::write(&input, parent.replace("41", "42"))?;
+    assert_eq!(
+        trial.compare(
+            &flags,
+            &[("linked_value", "FAILED")],
+            None,
+            "cargo-owned retained"
+        )?,
+        target
+    );
+    fs::write(input, parent)?;
+    assert_eq!(
+        trial.compare(&flags, &green, None, "cargo-owned retained")?,
+        target
+    );
+    Ok(())
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+#[ignore = "requires pinned native ARM64 GNU Cargo and no runner policy"]
 fn locked_workspace_matches_clean_cargo() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let base = tmp.path().canonicalize()?;
