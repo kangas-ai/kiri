@@ -17,25 +17,7 @@ use std::{
 };
 use tokio::process::Command;
 
-/// Local execution is opt-in and never an error path from runner policy loading.
-/// Even an unreadable or dangling policy must not turn a reader into a compiler.
-pub fn allow_checkout() -> Result<()> {
-    ensure!(
-        unsafe { libc::geteuid() } != 0,
-        "local builds require an unprivileged user"
-    );
-    ensure!(
-        !cfg!(feature = "offline-proof") && std::env::var_os("KIRI_PROOF_ROLE").is_none(),
-        "proof roles cannot use local mode"
-    );
-    ensure!(
-        matches!(Path::new(ROOT).symlink_metadata(),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound),
-        "runner policy prevents local mode"
-    );
-    Ok(())
-}
-
+#[cfg(not(feature = "offline-proof"))]
 const ROOT: &str = "/etc/gl-hermetic/kiri";
 pub(crate) const SDK: &str = "/opt/gl-hermetic/sdk";
 

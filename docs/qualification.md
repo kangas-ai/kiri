@@ -2,6 +2,12 @@
 
 You can build Kiri and run its regular tests with Cargo. You don't need a cloud account, a cache server or access to private infrastructure.
 
+## Windows local-mode qualification
+
+The Windows probe targets a standard (non-elevated) user, native x64 MSVC Rust tools, a machine-installed Visual C++ toolchain and Windows SDK, and a private local NTFS cache. It does not cover developer-shell-only toolchains, caller-supplied linker search directories, or cross compilation. Kiri clears the child environment and supplies machine folder locations for Visual Studio discovery, not the caller's full `PATH` or `LIB`.
+
+The [acceptance script](../scripts/check-native-windows.ps1) first links and runs a test with plain Cargo under the standard account. This is a control, not a Kiri pass: qualification requires the subsequent Kiri cold, retained, edit, and refusal checks to complete.
+
 ## Regular CI checks (no SDK or credentials)
 
 Use a clean checkout of the revision under test on a non-root Linux ARM64 GNU runner with a native C compiler/linker. Provide the [pinned Rust toolchain](../rust-toolchain.toml) for `aarch64-unknown-linux-gnu`, including rustfmt and Clippy. Use a clean Cargo environment: no compiler wrappers, target runners or lint overrides. The locked crates must already be available in the runner's Cargo home or through a configured offline directory source.
