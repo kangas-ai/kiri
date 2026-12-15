@@ -63,11 +63,11 @@ By default, Kiri uses **workspace mode**: Cargo builds the targets you ask for, 
 
 **Unit mode** (`--kiri-units`) caches individual compiler outputs. Suppose a test uses two libraries and you edit just one. Kiri can fetch the unchanged library and rebuild the edited one and the test. It learns the compiler commands from Cargo, so the first build does extra work. This mode is experimental and currently limited to [selected native `test --lib` builds](docs/planner.md#where-the-model-stops).
 
-Today, unit mode is opt-in. We’re testing automatic reuse after a whole-build cache miss: edit the application, start with an empty target directory, and check which dependencies Kiri can safely fetch from the previous revision. See the [benchmarks](docs/results.md) for what happens on repeat builds and after edits.
+Our first priority for 1.0 is reuse **after an edit**: if only the application changed, an empty runner should not have to compile its unchanged dependencies. A Linux ARM64 development fixture has demonstrated this for one registry crate. That is not a general workspace speedup. See [what was reused after an edit](docs/results.md#what-can-an-empty-runner-reuse-after-an-edit), including where plain Cargo is still faster.
 
 ## Platform support
 
-Kiri’s client is tested on Linux ARM64 and x86-64. The shared-cache setup described above uses Linux ARM64. Native macOS and Windows support is in development. Cross-compilation through Kiri is not yet supported; the goal is to use the cross-toolchain you already have working with Cargo.
+Linux ARM64 and x86-64 run the regular client tests. The configured shared-cache trials use Linux ARM64. The packaged CLI also runs native `local` tests on Apple Silicon and Windows x64 MSVC. Apple Silicon supports pinned-toolchain `--cargo-owned` workspace edits; Windows qualification currently covers default local mode, not retained workspace parity. Neither native host has qualified parent-only shared-cache reuse. Cross-compilation is outside the 1.0 scope; see the [roadmap](ROADMAP.md) for the distinction between experiments and supported workflows.
 
 [Remote execution](docs/remote-execution.md) is a separate experiment. In the shared-cache example above, a cache miss does not send a compiler job to a remote worker.
 

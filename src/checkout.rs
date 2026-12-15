@@ -671,6 +671,9 @@ pub async fn run(args: &[String]) -> Result<bool> {
             };
             private(&target)?;
             eprintln!("KIRI local {label}{mode} target={target:?}");
+            if mode == "retained" && op == "test" && flags.iter().any(|flag| flag == "--verbose") {
+                eprintln!("KIRI: Reusing the target directory, not a test result. Cargo decides what to rebuild and runs the tests.");
+            }
             target
         }
         Err(error) => {
