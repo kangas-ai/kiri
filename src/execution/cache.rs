@@ -52,18 +52,27 @@ impl Store for View<'_> {
                 .await
                 .context("CAS read deadline")?
             {
-                if err
-                    .downcast_ref::<MissingRead>()
-                    .is_some_and(|e| &e.0 == out)
-                    && self.missing(out).await?
-                {
-                    return Ok(false);
-                }
-                return Err(err);
+                return after_read_error(out, err, self.missing(out)).await;
             }
         }
         Ok(true)
     }
+}
+
+// Keep the confirmation lazy: an ambiguous read failure must not trigger another CAS RPC.
+async fn after_read_error(
+    out: &Blob,
+    err: anyhow::Error,
+    missing: impl Future<Output = Result<bool>>,
+) -> Result<bool> {
+    if err
+        .downcast_ref::<MissingRead>()
+        .is_some_and(|e| &e.0 == out)
+        && missing.await?
+    {
+        return Ok(false);
+    }
+    Err(err)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]

@@ -2,7 +2,7 @@
 
 [Architecture](architecture.md) · [Cache protocol](cache.md) · [REAPI specification](https://github.com/bazelbuild/remote-apis/blob/main/build/bazel/remote/execution/v2/remote_execution.proto)
 
-The public client runs builds locally. It uses remote storage without asking a worker to run a command. This page describes how to extend that design; it is not a setup guide or a claim of worker compatibility.
+Ordinary `cargo kiri` runs builds locally and uses REAPI for storage only. The experimental `kiri-rustc-re` binary requires the `remote-execution` feature, separate operator policy and an explicit trial argument. It runs only the [fixed rustc fixtures](rustc-execution.md); a cache miss does not opt a Cargo build into execution. `offline-proof` disables the live driver.
 
 ## One compilation first
 
@@ -22,11 +22,20 @@ If `left` and `right` compile remotely and a remote linker needs both libraries,
 
 CAS eviction complicates this optimization. If a worker cannot find a required blob, identify the missing digest, recover it from a verified copy or rebuild the responsible dependency, then retry within a bound. Do not treat digest mismatches as routine eviction. A production design must also handle cancellation and avoid repeated recovery loops.
 
-## What would count as proof?
+## Offline protocol evidence for experimental RE 1.0
 
-- An isolated, explicitly authorized worker executes a fresh action with no local compiler fallback. The output passes an independent functional check.
-- Repeating the request distinguishes a cache hit from another execution. A changed input produces the expected changed behavior.
-- A multi-crate example shows intermediate artifacts crossing worker boundaries without being downloaded by the client. Deleting a disposable intermediate exercises bounded recovery.
-- Neither build inputs nor logs contain client credentials. Cache-only deployments require no execution permissions.
+The tests below drive client code with scripted streams, cache replies and graph events. These are assertions to run on Linux, not observations from a service.
 
-That still would not establish general Cargo compatibility. Build scripts, procedural macros, generated files, native libraries and host-versus-target toolchains each need their own correctness evidence.
+| Suite | Existing controls | Additional check and expected outcome |
+| --- | --- | --- |
+| [Operation stream](../src/execution/stream/tests.rs) | Idle expiry; named reconnect via `WaitExecution`, never a second `Execute`; lost/refused operations and retry limit; operation/action mismatch; service status, compiler exit, pinned output, structured `MISSING` and wire tags. | `graph_terminal_requires_clean_eof_and_cancellation_drops_the_observer`: with a valid terminal message already consumed, only clean EOF yields the output. A cancelled trailer fails; dropping the client closes its receiver. All three send one `Execute` for the expected action and instance and no `Wait`. |
+| [Action cache](../src/execution/cache/tests.rs) | Exact-action hit without submission; real miss versus confirmed eviction; client hit versus server-cached reply; auth and integrity failures are not misses. | `incomplete_or_ambiguous_ac_result_neither_hits_nor_submits`: five invalid output inventories or digests, zero probes and submissions. `read_race_requires_exact_item_and_confirmed_absence`: only per-item NotFound for the expected digest **and** confirmed absence admit one forced submission. A contradictory probe, unrelated error or corruption admits none. The [batch decoder tests](../src/remote.rs) check corrupt bytes themselves. |
+| [Graph scheduler](../src/execution/graph/tests.rs) | Action keys bind the worker platform and transitive artifacts; a changed leaf affects only its consumers. The diamond fixture checks bounded scheduling, shared repair, final-only reads, integrity/authorization errors and the eviction budget. | `middle_advances_past_held_shared_and_fatal_error_drops_pending_sibling`: while Shared is held, Leaf finishes and Middle starts. Success needs exactly six compile calls and one final read; a fatal Middle result needs exactly three calls, drops the pending Shared future and never reads the final artifact. These are scheduler calls, not wire RPCs. |
+
+**CI selection.** On public PRs and pushes to `main`, the pinned ARM64 job in [CI](../.github/workflows/ci.yml) runs [the Linux gate](../scripts/check-linux-arm64.sh). Its separate `--features remote-execution --all-targets` test invocation includes these non-ignored library tests. Neither default-only nor `--all-features` is a substitute: `offline-proof` excludes `execution` from the library.
+
+## Separate live milestone (not satisfied by offline tests)
+
+On an independently authorized, isolated service, use the [single-action and graph qualification procedure](rustc-execution.md). Match client action digests to server AC reads and worker start/finish records. Require six graph submissions on cold base, zero on warm base and four after changing the leaf. Verify the final outputs against independent compiler controls and confirm from service records that the client downloaded no intermediate libraries. Check worker isolation and that cache-only credentials cannot execute. Keep eviction and cancellation scenarios synthetic; **do not inject faults into a live service**.
+
+A client `Execute` count is not a physical worker count; dropping a client future does not prove a worker stopped. Neither the offline matrix nor a successful fixed-fixture trial establishes general Cargo compatibility, production reliability or a speedup.
