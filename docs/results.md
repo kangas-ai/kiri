@@ -1,202 +1,119 @@
-# Kiri qualification results
+# Kiri benchmarks
 
-[How to reproduce the fixture](qualification.md) · [How to read timings](performance.md) · [Architecture](architecture.md)
+On NativeLink, Kiri restored an identical revision’s test programs to an empty target in **9.3 s**, with no compilation. Running the tests took **another 43.9 s**. Change one line in the application, though, and the same Kiri build recompiled **717 of 717 units**. On ripgrep, where a local target was already warm, plain Cargo was faster than Kiri. The starting state matters as much as the tool.
 
-## 2026-12-14 — Planner and Cargo correctness
+## Changed builds: time to a fresh test verdict
 
-[Revision `7ddb387`](https://github.com/kschzt/kiri/tree/7ddb387f9ce6df06cfd912c69f2459e9182fa580) passed the Linux ARM64 all-targets suites in three configurations: default, `remote-execution` and `offline-proof`. Both release binaries (`cargo-kiri` and `kiri-rustc-wrapper`) built successfully.
+### ripgrep: an already-warm local target
 
-All nine planner tests passed, including rejection of a cache hit with the right leaf recipe but the wrong execution identity. In the [Cargo exercise](learn.md), the old executable still passed after a source edit. Fresh Cargo rebuilt the program and it failed as expected. The distinction matters: running a test again is useful only if the executable reflects the current inputs.
+Each edit started with its own checkout and parent-primed target. Kiri used `local --cargo-owned`: Cargo still decided which units were fresh. Times include running the tests, not priming the target. One run per cell, Linux ARM64, 2026-12-14.
 
-The two sealed native-cache fixtures and four offline SDK fixtures also passed. The [four-arm comparison](performance.md) passed four tests on synthetic records. **These are correctness results, not measured speedups.** No remote worker was used, and Clippy was unavailable on this runner.
+| Change | Kiri local | Retained Cargo | Clean Cargo | Compiler calls: Kiri / retained / clean |
+|---|---:|---:|---:|---:|
+| No edit | 1.4 s | 0.9 s | — | 0 / 0 / — |
+| CLI edit, expected failure | 3.0 s | 2.3 s | 14.0 s | 2 / 2 / 64 |
+| CLI edit and updated expectation | 2.9 s | 2.5 s | 13.8 s | 2 / 2 / 64 |
+| Library edit | 3.9 s | 3.5 s | 13.8 s | 4 / 4 / 64 |
 
-## 2026-12-13 — Local disk cache
+All 603 named outcomes matched plain Cargo. Only `feature::f1404_nothing_searched_warning` failed in the deliberate red case. The observed `rg` output matched in every arm. **Kiri added 0.4–0.7 s on edits and removed no compilations relative to retained Cargo.** The initial unedited builds took 14.5 s for Kiri and 13.4 s for Cargo (64 compiler calls each).
 
-**A fresh reader ran tests without compiling.** On a three-crate fixture, the reader didn't need the intermediate libraries at all. On a larger workspace, the reader reproduced the same failures as an uncached Cargo run. Neither experiment measured remote caching or remote execution.
+### Serde: does a proc-macro edit invalidate its consumers?
 
-### Three-crate fixture: passed
+On Serde `0233d417` and Kiri `4e59f958`, Linux ARM64, Rust 1.100.1, the three arms used the same generated lockfile. Each edit had its own parent-primed target; the clean arm started empty. One run per cell, 2026-12-14. Times include fresh tests; parent priming (6.8–7.5 s) is separate.
 
-The tested source matches [the initial public snapshot](https://github.com/kschzt/kiri/tree/8c27ac4afb). On Linux ARM64 with Rust 1.94.0, the default all-targets tests passed 11/11. With `offline-proof`, 11 passed and one integration test was ignored by default. Running that test separately passed in 84 seconds, including setup and multiple scenarios.
+| Edit | Kiri Cargo-owned | Retained Cargo | Clean Cargo | Compiler calls: Kiri / retained / clean |
+|---|---:|---:|---:|---:|
+| Change field `a` to serialize as `a_v2` in the derive | 3.2 s | 3.6 s | 7.5 s | 23 / 23 / 57 |
+| Add a test expecting a new field name, without changing the derive | 0.4 s | 0.2 s | 7.2 s | 1 / 1 / 58 |
+| Update the derive to satisfy that test | 3.1 s | 2.8 s | 7.2 s | 24 / 24 / 58 |
 
-The [integration test](../tests/offline.rs) left only the final action entry, manifest and executable in the store. A new reader made **one lookup and two object reads**, with no intermediate reads, compiler invocations or uploads. The test program ran and passed. Changing a leaf so the assertion should fail produced a fresh failure on restore, just as it did under Cargo. Missing and corrupt objects were rejected.
+All three arms failed the same two existing cases on the first edit and the same new case on the second. Default Cargo fail-fast stopped those runs early. After the fix, all three reported 405 passed and one ignored. Kiri rebuilt the same units as retained Cargo: evidence of correct local Cargo freshness, not shared-cache acceleration.
 
-### Workspace: failure parity passed; full suite incomplete
+### BLAKE3: a native C edit on ARM64
 
-This diagnostic used an unpublished development build, a private workspace and `test --workspace --tests`. Both runs used the same source, isolated Linux ARM64 SDK, Rust 1.94.0 and three Cargo jobs. The reader started with the local disk store but no retained build target. The control ran uncached Cargo through the proof harness, not a bare Cargo command.
+Kiri `bcd3f015` ran unmodified BLAKE3 `3d2992d47ca4` in Cargo-owned local mode with its WASI runner configuration intact (Rust 1.100.1, GCC 13.3.0, 16 jobs, 2026-12-14). Both Kiri and clean Cargo built the NEON C archive, confirmed by its `blake3_hash_many_neon` symbol. All 41 parent tests passed. Changing the rotation constants in `c/blake3_neon.c` produced the same five named failures in both arms. Reverting that file restored all 41 passes under Kiri.
 
-| Observation | Uncached control | Local cache hit |
-| --- | ---: | ---: |
-| Wall time through failure | 1,886.9 s | 36.3 s |
-| Compiler invocations | 330 | 0 |
-| Test results compared | 1,812 | 1,812 |
-| Failures | 21 | 21 |
+The retained Kiri edit took 1.3 s with one rustc invocation; clean Cargo took 6.3 s with 63. These starting states differ: this is evidence of Cargo correctly tracking a native input, not a Kiri speedup over warm Cargo or a shared-cache hit. One run per case. The default local mode still refuses this configuration; the qualified command is `cargo kiri local --cargo-owned "$cache" test -p blake3 --lib --verbose`.
 
-The recipe, artifact inventory and test-result digests matched. The reader retrieved 2.18 GB of payload. A separate restore reported artifacts ready in 7.3 seconds, **before** running tests. That is not the wall time in the table.
+### NativeLink: a fresh target with only the parent cached
 
-The observed wall-time ratio was about **52× for this one partial run**. Other work overlapped the control. Both runs stopped early, and neither measured retained-target Cargo. This is evidence that the cached programs reproduced the failures, not an estimate of typical speedup.
+After a comment was appended to `src/bin/nativelink.rs`, the workspace’s final cache key missed. The compile-capable client spent **209.0 s building and publishing**, with 717 compiler calls and no intermediate reuse. Time through the fresh nextest verdict was **253.4 s**; all 2,042 cases passed, with 11 skipped. The parent seed cost 211.9 s separately. One observation, 2026-12-14. This is the workload to repeat when judging cross-revision improvements.
 
-The SDK lacked Git and could not resolve `localhost` despite working loopback. A separate test also reported `Text file busy`. The next check is to repeat the writer, fresh reader and control with the corrected SDK and require a passing suite. A separate library test run also stopped early (908 passed, 35 failed, 3 ignored); it is not included in the table.
+### ripgrep: an empty runner with only the parent cached
 
-### 2026-12-13 — Library follow-up: seven failures remain
+The shared-cache trial used unmodified ripgrep `3e85c6c1`, Kiri `59532193` and Buildbarn storage without execution workers. The writer and read-only reader had separate identities. Each row measures the same pair of Cargo requests: the 386-case `ripgrep` integration suite and 217-case `ignore` library suite. One observation per cell; wall time includes fresh tests. Counts are compiler calls for the pair, not unique crates.
 
-With Git and local hostname resolution available in the sealed SDK, the same library test target went from 908 passing and 35 failing to **936 passing and 7 failing**, with 3 ignored in both runs. These are individual runs, not a timing comparison.
+Publishing the parent took **13.4 s**, 79 compiler calls and 105 MB uploaded. An independent empty reader then fetched 105 MB and ran the same 603 cases in **1.51 s**, with no compiler calls or probes. The server recorded two successful action lookups, reads only, and no writes from that run.
 
-Five failures reported a missing process counter from `/proc/stat`, which the sandbox masks. Another test tried to create a nested user namespace, which the sandbox disables. The seventh reported an interrupted system call; the cause is unresolved. The restrictions remain in place. The initial run had no matched control.
+| Change | Kiri writer, only parent cached | Clean Cargo | Retained Cargo | Empty reader **after the edit was published** |
+|---|---:|---:|---:|---:|
+| CLI edit, expected failure | 12.7 s / 79 | 13.2 s / 64 | 3.3 s / 2 | 1.56 s / 0 |
+| CLI edit and updated expectation | 13.4 s / 79 | 13.0 s / 64 | 3.3 s / 2 | 1.50 s / 0 |
+| Library edit | 13.2 s / 79 | 12.9 s / 64 | 5.4 s / 4 | 1.52 s / 0 |
 
-### 2026-12-13 — Library follow-up: comparison failed
+Each edit got a separate cache seeded with the parent only. Each initial reader lookup missed both final keys in 0.12 s. Even the CLI-only edit rebuilt all 17 compiler actions for the `ignore` test request. The last column is an **identical-revision restore**, not reuse across edits. Named verdicts matched in every arm, including the deliberate failure on the reader. An initial retained-Cargo control used archive timestamps that made an edit appear older than its build; it was discarded and repeated with real in-place edits. A separate disk-only verification passed all 603 cases and refused an active Cargo configuration; it is not counted as a network hit.
 
-The automated comparison rejected the cache hit and uncached control: it counted 960 and 961 result lines respectively. The hit compiled nothing; the control made 107 compiler invocations. Both runs failed.
+A later after-edit implementation still declined the original explicit native target (`aarch64-unknown-linux-gnu`). With only the parent seeded, the green edit took **11.69 s / 79 compiler calls**, versus **11.32 s / 64** for clean Cargo and **3.03 s / 2** for retained Cargo. The red edit took **11.63 s / 79**, versus **11.37 s / 64** clean and **3.11 s / 2** retained. No compiler outputs were restored. All named verdicts matched, including the one expected integration failure. One observation per cell; an exploratory command requesting an undefined profile is not a measurement without `--target`.
 
-In two more pairs of runs, we compared individual test names and outcomes directly. Both controls and the first hit agreed on all 946 tests (936 passed, 7 failed, 3 ignored). The second hit had 934 passes, 9 failures and 3 ignored tests. The automated counts differ from the per-test counts, and the extra failures remain unexplained. We haven't established equivalence.
+With explicit native targets admitted, the same experiment reached the next check: **no eligible source unit**. Kiri made no per-unit cache lookup. The green and red edits each took **11.24 s / 79 compiler calls**; clean Cargo took 10.96 and 11.08 s / 64, and retained Cargo took 2.94 and 2.95 s / 2. All named verdicts still matched. The prospective leaf path accepts a dependency-free library written as simple functions or a flat module facade. None of the nine `*/src/lib.rs` candidates at the pinned revision fits that language. For example, the small `grep` facade re-exports external crates; `ignore` builds a linked test program with nine external library operands. Merely admitting more Rust syntax would not make those operands safe to reuse.
 
-## 2026-12-13 — Remote execution prototype: offline tests passed
+**Would fetching just the unchanged `ignore` test be worthwhile?** With matching compiler arguments, environment and sandbox paths, the parent and CLI edit produced the same 29,744,512-byte executable and dep-info; all 217 cases passed fresh. Compiling that final unit with its dependencies ready took **1.62 s**. Four warm-store observations put connection, fetch, digest verification and installation together at **0.162–0.235 s** (logical payload bytes; compressed wire bytes unknown). But preparing the isolated compiler replay took **3.38 s**, and verifying it by tracing took **3.32 s**. Adding a file at a previously absent linker lookup changed the observed inputs without changing the executable. Comparing output bytes alone would have missed it. No parent restore was admitted. An earlier 2.22 s compile produced a different, 31.5 MB executable with incremental compilation and an explicit linker; it is not the matching control.
 
-An unpublished development build passed 13 tests with default features and 31 with `remote-execution` enabled. Both release binaries built on Linux ARM64 with Rust 1.94.0, a fresh target directory and the locked dependencies. Each configuration ran once, without network access. No worker ran a compilation, so these results don't establish remote execution or live cache hits.
+### Unit reuse: what the smaller fixtures show
 
-## 2026-12-13 — Workspace benchmark: first sample rejected
+A bounded parent-cache fixture restored one unchanged dependency-free library: the application edit compiled three units rather than four on a fresh target. Editing the library instead compiled all four, with no hits, and preserved the deliberate test failure. The seeded build took **9.83 s** versus **8.70 s** clean: avoiding a compile did not win on wall time.
 
-The local cache writer published its outputs, but the benchmark rejected an unexpected library. The harness counted nine explicit workspace members. `cargo metadata --no-deps` reported ten: an in-tree path dependency was also a workspace member. The corrected comparison must check that library in every build, not discard it. The rejected sample isn't a timing result.
+In a multi-file fixture, the first implementation refused the runner’s `0002` file-creation mask before publishing anything: four compiler calls, no hit. A successor preserved the compiler’s actual output modes. With only the parent cached on private disk, an application edit then restored one unchanged library and compiled three units instead of four. It was still **1.34 s slower** than the clean control under each mask:
 
-## 2026-12-13 — Local application builds: five preliminary runs
+| File-creation mask | Edited build, parent cached | Edited build, clean control |
+|---|---:|---:|
+| `0002` | 10.098 s | 8.757 s |
+| `0022` | 10.088 s | 8.751 s |
 
-We built one application at an unchanged revision on a Linux ARM64 host with three Cargo jobs. Each repetition used a new local store. A fresh reader process restored the writer's output into a new destination on the same host. We alternated whether Cargo or the unpublished Kiri build ran first.
+Each cell is one build on Linux ARM64 with Rust 1.94.0 and an empty target directory. These times exclude the separately launched test programs. Under both masks, a corrupt cache entry caused a clean rebuild; editing the library itself also rebuilt all four units and its failing test stayed red. This was not a network-cache, retained-Cargo or ripgrep comparison.
 
-| Operation | Median command time | Range |
-| --- | ---: | ---: |
-| Cargo, empty target | 75.102 s | 74.973–75.580 s |
-| Cargo, retained target | 9.369 s | 9.335–9.382 s |
-| Kiri, build and publish locally | 76.828 s | 76.504–79.883 s |
-| Kiri, local restore | 0.946 s | 0.939–0.948 s |
+## Identical-revision restores
 
-Publishing took 2.3% longer than the empty-target Cargo command. The restore took less than a second **inside the harness**, but about six seconds including the source snapshot and preflight. The harness ran both Cargo commands in one invocation, so we don't have a separate end-to-end retained-target time.
+### NativeLink: empty local target, populated storage server
 
-All five repetitions matched on build inputs and projected target inventories across all four states. Each Kiri reader matched its writer's recipe, manifest and inventory, with zero compiler invocations, probes, intermediate unit reads or uploads. Retained-target Cargo rebuilt one of 402 units every time. **This wasn't a comparison against a Cargo no-op.**
+| Stage | Wall | Work observed |
+|---|---:|---|
+| Seed the empty server | 211.9 s | 717 compilations; 1.52 GB published |
+| Restore on an independent reader | 9.3 s | 0 compilations; 1.52 GB exported |
+| Execute the restored programs with nextest | 43.9 s | 2,042 passed, 11 skipped; no Cargo or compiler invocation |
 
-A follow-up Cargo fingerprint trace showed why the application rebuilt. Its build script watched a generated permissions directory that it also updated. Cargo saw the directory as newer than the script output, reran the script and rebuilt the binary. The retained-target timing reflects this application behavior, not a general advantage over warm Cargo.
+These are **stage times**, not a claim that the suite finished in 9.3 s. The reader used an adapter derived from native Cargo metadata, the matching SDK runtime libraries, and writable package working directories. Kiri’s own sandboxed launcher did **not** finish the suite at this revision: a test tried to download MongoDB. The results above cover the nextest suite, not Azurite setup, doctests or schema export.
 
-Across the five independent cold builds, all 86 output paths matched. Only `kiri.inventory` differed, and only in `omitted_bytes`, a count of bytes excluded from the published outputs. That changed the manifest digests. The binaries, libraries and other published build outputs were byte-identical across these runs.
+**Bazel context, not a speed ratio:** Bazel 9.3.1 took 351.9 s to seed `build //...` and 66.5 s to restore it into a fresh output base (3,022 cache-served actions). Its fresh test run passed all 2,027 named cases shared with the Cargo control; three Cargo-only programs accounted for the other 15 passing cases. Bazel built a broader set of products with different profile and lint settings. Its edited builds kept a local output base. Both tools used NativeLink for storage, not remote execution.
 
-## 2026-12-13 — Ten-member workspace: first verified local restore
+### Local disk: restore versus leaving Cargo’s target alone
 
-After correcting the harness, we checked the ten workspace members against Cargo metadata and required the fixture library in the build output. In one Linux ARM64 run with three jobs, the unpublished Kiri build ran `build --workspace --all-targets` and published 107 payload objects totaling 4.84 GB to a fresh local store.
+On an unchanged ten-member workspace, Kiri restored 4.84 GB substantially faster than rebuilding, but **a retained Cargo target was faster still**. Five alternating repetitions, Linux ARM64, three jobs, a new store per repetition, 2026-12-13. These are command times for a historical, unpublished build, not current-release test-suite timings.
 
-| Observation | Cold build and publication | Local restore |
-| --- | ---: | ---: |
-| Command time | 480.295 s | 32.073 s |
-| Wall time including harness setup | ~488 s | ~40 s |
-| Compiler invocations | 353 | 0 |
-| Compiler probes | 5 | 0 |
-
-The reader matched the writer's recipe, manifest and inventory. It read no intermediate units. This is one writer/reader pair, not a comparison with plain Cargo. Neither build experiment measured edits, test execution or a remote cache.
-
-## 2026-12-13 — Five matched local runs on the ten-member workspace
-
-**Keep a warm Cargo target when you have one.** On unchanged source, restoring 4.84 GB with an unpublished Kiri build was 13.4× faster than building from scratch, but took 81× as long as letting Cargo reuse its existing target.
-
-| `build --workspace --all-targets` | Median command time | Range |
-| --- | ---: | ---: |
+| `build --workspace --all-targets` | Median | Range |
+|---|---:|---:|
 | Cargo, empty target | 424.477 s | 422.138–431.184 s |
 | Cargo, retained target | 0.392 s | 0.391–0.394 s |
-| Kiri, cold build and local publication | 480.009 s | 473.038–491.655 s |
-| Kiri, local restore into an empty destination | 31.691 s | 28.132–32.245 s |
+| Kiri, cold build and publication | 480.009 s | 473.038–491.655 s |
+| Kiri, restore into empty destination | 31.691 s | 28.132–32.245 s |
 
-We alternated order on one Linux ARM64 host with three build jobs. Each repetition used a new store. A separate reader process on the same host restored the outputs without compiler calls, probes or intermediate unit reads. Including harness setup, the restore took about 40 seconds. Cold publication added 13% over empty-target Cargo by command time.
+The four output inventories matched in every repetition. These timings do not measure changed-source reuse, network transfer or fresh test execution.
 
-All four output inventories matched in each repetition, and each reader matched its writer's manifest. Cargo reported all 341 units fresh on every retained-target run. This measures neither source edits nor remote caching.
+## NativeLink: building the full workspace locally
 
-## 2026-12-13 — Local SDK prototype: synthetic test passed
+A cold `cargo kiri build --workspace --tests --profile smol --kiri-out "$fresh_export"` completed in **198.1 s** on Linux ARM64 (`c8g.4xlarge`, 16 jobs; `fresh_export` names a new absolute path). This was a development build of Kiri, not a released binary, driving NativeLink `f22e642f` with Cargo/rustc 1.97.1, lockfile `8a734d2b`, and workload SDK `a32ea5f6`. The SDK includes 575 locked registry packages and the locked Git dependency `ginepro`. The offline-proof client started with an empty private disk cache and recorded 717 local compiler calls, 704 Cargo units, 11 probes, one final-key miss, zero unit reads and 179 payload objects (1.52 GB). **No tests were launched and no remote worker was used.** The 351.9 s Bazel seed above is not a matched baseline: different targets, code generation, and cache transport. There is no paired cold-build or edited-build speed ratio yet.
 
-One offline regression test passed on Linux ARM64 with Rust 1.94.0. It checked that two builds from equivalent synthetic inputs produced the same SDK identity and that the prototype rejected tampering. The unpublished release binary built successfully. Its `sdk doctor` command detected bubblewrap and an unprivileged user but reported `sandbox_qualified: false`. No real SDK was installed or used to compile a project in this test.
+## Remote execution: which actions ran on workers?
 
-## 2026-12-13 — Focused offline checks on Linux ARM64
+- **Fixed Rust graph:** the experimental Kiri driver built five libraries and a final object on NativeLink. Worker records showed six starts cold, none on an identical repeat, and four after changing a shared leaf (two unchanged actions hit). A separate minimal `no_std` action emitted the same 1,064-byte object as the local control. These are compiler actions, not a Cargo workspace build.
+- **NativeLink `error_tests`:** Bazel ran 2,519 remote actions with no local fallback on one 32-slot worker; the observation was 131 s and all 14 cases passed fresh. Kiri has **no equivalent remote result**. Two clean local builds with the same seed produced 471 identical artifacts and the same executable; all 14 cases passed. The final compiler action alone had 704 files totaling 1,305,812,741 bytes, with a largest file of 151,933,806 bytes, above the driver's original 512 MiB action and 128 MiB file limits. Streaming transport tests or a local link with prebuilt dependencies are not an end-to-end remote build.
+- **A real Cargo dependency edge:** a network-isolated local control rebuilt `prost` and passed its 511,428-byte `.rmeta` (not its `.rlib`) to `prost_types`. All six declared outputs—dep-info, metadata and link archive for each crate—matched the reference build. This demonstrates local output parity, not two worker executions or a speedup.
 
-We tested separate unpublished development builds with Rust 1.94.0, no network and a fresh target per revision. The initial failures below were assertion failures, not build or setup errors.
+For a head-to-head comparison, start both tools from source on the same target, toolchain, backend and worker capacity. Measure cold builds, edits with empty local targets and only the parent cached, and edits with retained local targets separately. Run the same named tests fresh and report compiler placement and fallback alongside time to verdict. A final link timed against a full dependency build would answer a different question.
 
-- **Planner:** Two new tests initially failed because an edit invalidated an unaffected unit. Both passed after the change, alongside seven demand tests. The edit comparisons used a model, not a real workspace build.
-- **Local storage:** Five new tests failed before the change and passed afterward. They cover verification during transfer, corrupt objects, writable aliases, linked files and partial exports. The existing SDK-backed test covering cold builds, hits, a library edit and fresh failures also passed. We haven't remeasured workspace restore time with this change.
-- **Ordinary checkout:** One unprivileged test passed for retained targets, dirty inputs and fallback on a simple package without a configured cache policy.
-- **Remote execution:** All 34 tests with the feature enabled passed offline. No live worker was contacted.
+## Reproduction notes
 
-## 2026-12-13 — An application edit reused both libraries
+- **ripgrep:** [workload `3e85c6c1`](https://github.com/BurntSushi/ripgrep/tree/3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f), [Kiri `4e59f958`](https://github.com/kangas-ai/kiri/tree/4e59f958), Rust 1.100.1, Linux ARM64 `c8g.4xlarge`, 16 jobs, dev profile, default features, locked offline dependencies. Keep the original `.cargo/config.toml` and lock. Run `test -p ripgrep --test integration` and `test -p ignore --lib` (386 + 217 cases). For each edit, prime a separate target on the parent. Change the CLI warning alone for the red case; update its expectation for the green case. For the library edit, add `*.rs.in` to the Rust file type and verify `rg -t rust` matches `x.rs.in`. Compare named verdicts and CLI output, not merely exit status.
+- **NativeLink:** [workload `f22e642`](https://github.com/TraceMachina/nativelink/tree/f22e642f2a416d091888955525edbabc9e8e4513), [Kiri `f3f06c8`](https://github.com/kangas-ai/kiri/tree/f3f06c8e9131e2643306c2799a24cb7dea36e884), Rust 1.97.1, Linux ARM64 `c8g.4xlarge`, 16 jobs, `smol` profile, `RUSTFLAGS=-Dwarnings`, stock nextest 0.9.152. Use an empty server for the writer’s `build --workspace --tests --profile smol --kiri-out`, then an empty target for the reader. For the edit, retain only the parent cache and append `// cross-arm benchmark application edit (comment only)` to the application source. Run nextest freshly with `--no-fail-fast`. This was a Linux adaptation of the upstream Windows Cargo workflow. The historical adapter and SDK are not packaged with this page; these are workload notes, not a one-command reproduction.
 
-In a three-crate fixture, we changed only the application's test assertion to expect 8 instead of 7. A stale executable would have passed. An unpublished Kiri build ran offline on Linux ARM64 with Rust 1.94.0 and a local store.
-
-| Operation | Compiler invocations | Test result |
-| --- | ---: | --- |
-| Initial Kiri calibration and publication | 6 | Passed |
-| Edited application, fresh Cargo target | 3 | Failed as intended |
-| Edited application, read-only lookup before publication | 0 | Miss, no test launched |
-| Edited application, Kiri reusing both libraries | 1 | Failed as intended |
-| Edited application, Kiri final hit | 0 | Failed as intended |
-| Original application, Kiri final hit | 0 | Passed |
-
-Both hits ran the test again. A separate comparison also passed: the planner's retention predictions matched byte comparisons of cold Cargo products across the fixture edits. These are correctness checks, not a timing comparison against retained Cargo or evidence of registry dependency reuse.
-
-## 2026-12-13 — Cache publication against an in-memory REAPI peer
-
-Five transport assertions failed on the baseline and passed on the updated development build. We ran both offline on Linux ARM64 with Rust 1.94.0 after correcting a missing dependency edge in the test lockfile. The initial locked runs stopped before executing any tests.
-
-For a small publication (240 payload bytes), the peer saw one `FindMissingBlobs`, one `BatchUpdateBlobs` and one `UpdateActionResult`. When the peer acknowledged only part of the upload, Kiri sent no action-cache update. A read-only client attempting to publish made no calls. With 32 concurrent storage requests, the client peaked at eight in-flight calls.
-
-The combined build also passed the Cargo output comparison and both SDK-backed edit fixtures. This measures protocol behavior, not network latency, live cache compatibility or remote execution performance.
-
-## 2026-12-13 — Reusing a locked registry dependency after a library edit
-
-A development build initially rejected a Cargo metadata input from a vendored registry crate. After adding separate verification of the crate's `.rmeta` and `.rlib` outputs, five unit tests and the unchanged integration fixture passed offline on Linux ARM64 with Rust 1.94.0.
-
-With `itoa` 1.0.19 vendored, fresh Cargo compiled four units. Initial Kiri capture and replay took eight compiler invocations. After editing a local library, fresh Cargo again compiled four units; Kiri compiled two, reusing the registry dependency and the unchanged sibling library. The edit read two unit blobs (279,426 bytes), or five objects (287,635 bytes) including cache bookkeeping. Both revisions then restored without compilation.
-
-A bad lockfile and missing inputs prevented publication. Separate dynamic build-script and procedural-macro examples delegated edits to Cargo with no intermediate unit reads. This is one local fixture, not a speed comparison or general registry support.
-
-## 2026-12-13 — Native Cargo wrapper: pass-through only
-
-An opt-in `RUSTC_WRAPPER` prototype built successfully in release mode. All three offline tests passed on Linux ARM64 with Rust 1.94.0. They checked raw OS arguments, compiler probes and errors, and ordinary `cargo test` behavior across cold builds, warm targets and edits. The same warm test executable produced a fresh failure when its runtime input changed.
-
-Cargo still controlled recompilation. The wrapper did not read or publish cached artifacts, and these tests do not establish a speedup.
-
-## 2026-12-13 — Reusing retained outputs without fetching them again
-
-On Linux ARM64 with Rust 1.94.0, both new checks initially failed because the retain option was unsupported. The updated development build passed seven local storage tests and three SDK-backed integration tests, including nine expected refusals of invalid reuse attempts.
-
-For a small workspace build, ordinary restoration read seven objects and copied 20,811 bytes. Each of two retained hits read only the 1,181-byte manifest from the cache, hashed all 20,811 bytes already on disk and wrote no payload bytes. Total times were 4.712 and 4.542 seconds versus 4.726 seconds for one ordinary restore. This demonstrates less copying, not a meaningful speedup.
-
-The retained test executable still needed a private copy. Kiri verified and staged 6,384,360 bytes, launched the test again and reproduced the expected failure without fetching executable bytes from the cache.
-
-## 2026-12-13 — SDK discovery on two real workspaces
-
-An unpublished Rust prototype passed both offline SDK tests on Linux ARM64 with Rust 1.94.0, including reproducibility and tamper checks on synthetic supplies. We then ran `sdk checkout` against two real workspaces without executing their build scripts.
-
-| Workspace | Local packages | Locked registry checksums | Local build scripts |
-| --- | ---: | ---: | ---: |
-| Root | 11 | 264 | 4 |
-| Desktop application | 2 | 466 | 1 |
-
-Discovery flagged four possible native requirements for the desktop application: GTK 3, JavaScriptCoreGTK 4.1, libsoup 3 and WebKitGTK 4.1. These are leads for verification, not a resolved list of dependencies. The doctor reported `sandbox_qualified: false`. Neither workspace was built or tested with a newly assembled SDK in this experiment.
-
-## 2026-12-13 — Retained outputs on the ten-member workspace
-
-**Reusing Kiri’s own outputs cut command time by 54%, but retained Cargo was still 34.6× faster.** We repeated `build --workspace --all-targets` on unchanged source with an unpublished development build, Linux ARM64, Rust 1.94.0 and three jobs. All 17 commands matched the normalized artifact inventory.
-
-| Operation | Median external command time | Range |
-| --- | ---: | ---: |
-| Kiri, restore to a fresh destination | 30.034 s | 29.983–30.055 s |
-| Kiri, verify retained outputs | 13.776 s | 13.766–13.793 s |
-| Cargo, retained target | 0.398 s | 0.395–0.415 s |
-
-One Kiri seed (478.378 s) supplied five pairs of fresh reader processes, alternating which operation ran first. A separate Cargo seed (418.397 s) preceded five retained commands, each with all 341 units fresh. Seeds are not in the medians. External command time includes process teardown but excludes shared setup and separate inventory validation (about 3 s per Kiri command and 6 ms per Cargo command).
-
-Neither Kiri reader compiled anything. Ordinary restoration read 108 objects and copied 4.84 GB. Retained reuse fetched only the 54,039-byte manifest and wrote no payload, but still read and hashed all 4.84 GB locally. The scratch filesystem was RAM-backed and the page cache warm. These are not disk throughput, network or changed-source measurements.
-
-## 2026-12-13 — Project-local Cargo integration
-
-Five offline tests passed on Linux ARM64 with an unpublished wrapper build. A fixture enabled the wrapper, ran ordinary `cargo build` and `cargo test`, then disabled it. Conflicting configuration and user edits were preserved. The wrapper still delegates compilation to the original compiler without caching. No host configuration changed.
-
-## 2026-12-13 — Vendor inventories for two real workspaces
-
-Both exact dependency sets initially failed because upstream crates included package-root `.cargo/config.toml` or `.cargo/audit.toml`. A regression test reproduced the refusal. The updated development build passed all three SDK tests. It hashes these checksum-listed files as data without loading them as configuration.
-
-The same unmodified copies then produced inventory proposals for 264 and 466 packages. Both workspaces rejected the combined directory and each other’s dependency set. These copies came from one source. Independent verification, SDK assembly and real builds remain unproved.
-
-## Reading future entries
-
-Each entry should identify the tested revision or development status, workload, cache state, timing boundary, sample count and correctness checks. Keep failed attempts alongside follow-ups. A remote result needs independent retrieval evidence; a speed comparison needs matched workloads and repeated runs.
+See [measurement methodology](performance.md) for what to hold constant in a comparison, [qualification](qualification.md) for correctness checks, and [remote execution](rustc-execution.md) for the separate worker trials. Cache hits, avoided compiler calls and elapsed time are different measures; we report a speedup only for matched work and the same finish line.

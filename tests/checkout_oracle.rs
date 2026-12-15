@@ -270,7 +270,12 @@ fn locked_workspace_matches_clean_cargo() -> Result<()> {
     fs::write(&main, cli)?;
     fs::write(&lib, "pub fn value() -> u32 { 1 }")?;
     let config = root.join(".cargo/config.toml");
-    fs::write(&config, "[target.'cfg(all(target_os = \"windows\", target_env = \"msvc\"))']\nrustflags=['--invalid']\n[target.x86_64-unknown-linux-musl]\nrustflags=['--invalid']\n")?;
+    let runner = root.join("probe-runner");
+    let marker = root.join("probe-runner.ran");
+    fs::write(&runner, "#!/bin/sh\ntouch \"$0.ran\"\nexit 42\n")?;
+    fs::set_permissions(&runner, fs::Permissions::from_mode(0o700))?;
+    let inactive = "[target.'cfg(all(target_os = \"windows\", target_env = \"msvc\"))']\nrustflags=['--invalid']\n[target.wasm32-wasip1]\nrunner='./probe-runner'\n[target.riscv64gc-unknown-linux-gnu]\nrunner=['./probe-runner']\nrustflags='--invalid'\n";
+    fs::write(&config, inactive)?;
     let trial = Trial {
         root: &root,
         cache: &cache,
@@ -302,17 +307,33 @@ fn locked_workspace_matches_clean_cargo() -> Result<()> {
     );
     fs::write(main, cli.replace("helper::value()", "helper::value() - 21"))?;
     assert_eq!(trial.compare(&integration, &good, None, retained)?, cold);
+    assert_eq!(fs::read_to_string(&config)?, inactive);
+    assert!(!marker.exists());
+    let active = "[target.aarch64-unknown-linux-gnu]\nrunner='./probe-runner'";
     for invalid in [
+        active,
         "[build]\ntarget-dir='elsewhere'",
         "[target.aarch64-unknown-linux-gnu]\nrustflags=[]",
-        "[target.x86_64-unknown-linux-musl]\nrunner='false'",
+        "[target.typo-unknown-linux-gnu]\nrunner='false'",
+        "[target.wasm32-wasip1]\nlinker='false'",
+        "[target.wasm32-wasip1]\nrunner=[]",
+        "[target.wasm32-wasip1]\nrustflags=[1]",
+        "[alias]\nt='test'",
+        "include=['elsewhere.toml']",
+        "[build]\ntarget='i686-unknown-linux-gnu'",
+        "[env]\nX='yes'",
+        "[build]\nrustc-wrapper='false'",
+        "[target.'cfg(unix)']\nrunner='false'",
     ] {
-        fs::write(&config, invalid)?;
+        fs::write(
+            &config,
+            format!("{invalid}\n[target.i686-unknown-linux-gnu]\nrunner='false'\n"),
+        )?;
         let out = Command::new(env!("CARGO_BIN_EXE_cargo-kiri"))
             .current_dir(&root)
             .args(["kiri", "local", "--cargo-owned"])
             .arg(&cache)
-            .arg("check")
+            .arg("test")
             .env_clear()
             .env("HOME", &base)
             .env("PATH", std::env::var_os("PATH").unwrap())
@@ -325,5 +346,25 @@ fn locked_workspace_matches_clean_cargo() -> Result<()> {
             "{log}"
         );
     }
+    assert!(!marker.exists());
+    // Positive control: the same runner is executable and Cargo uses it on host.
+    fs::write(&config, active)?;
+    let target = tempfile::tempdir()?;
+    let control = Command::new("cargo")
+        .current_dir(&root)
+        .env_clear()
+        .env("HOME", &base)
+        .env("PATH", std::env::var_os("PATH").unwrap())
+        .args([
+            "test",
+            "--locked",
+            "--offline",
+            "--test",
+            "cli",
+            "--target-dir",
+        ])
+        .arg(target.path())
+        .output()?;
+    ensure!(!control.status.success() && marker.is_file(), "{control:?}");
     Ok(())
 }
