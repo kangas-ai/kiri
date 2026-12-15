@@ -87,10 +87,36 @@ try {
     Set-Location $project
     Put "$project\Cargo.toml" "[package]`nname='winprobe'`nversion='0.1.0'`nedition='2021'`n"
     $test = '#[test] fn runtime_input() { assert_eq!(std::fs::read_to_string("input").unwrap(), "pass"); }'
+    $test += ' #[test] fn no_inherited_linker_search() { assert_ne!(std::env::var("LIB").as_deref(), Ok("KIRI_CALLER_LIB")); }'
     Put "$project\src\lib.rs" $test
     $opts = @('test','--lib','--verbose')
     Put "$project\input" 'pass'
-    Probe $cache $opts 0 @('(?m)^KIRI local cold target=', 'test runtime_input \.\.\. ok')
+
+    # The admin install does not prove that the standard account can discover
+    # the MSVC linker and SDK. Use the same staged Cargo, PATH and fixture,
+    # but a sibling checkout so Cargo.lock and target never prime Kiri's probe.
+    $control = "$base\plain Cargo control"
+    Copy-Item -LiteralPath $project -Destination $control -Recurse
+    Push-Location -LiteralPath $control
+    try {
+        Write-Host 'Standard-user plain Cargo link-and-run control started.'
+        $PSNativeCommandUseErrorActionPreference = $false
+        $output = @(& $cargo @opts --offline 2>&1 | ForEach-Object { "$_" })
+        $status = $LASTEXITCODE
+        $output | ForEach-Object { Write-Host $_ }
+        if ($status -ne 0 -or $output -notcontains 'test runtime_input ... ok') {
+            throw "Standard-user plain Cargo did not link and run runtime_input (exit $status); Kiri not tested."
+        }
+        Write-Host 'Standard-user plain Cargo linked and ran runtime_input; testing Kiri next.'
+    } finally {
+        $PSNativeCommandUseErrorActionPreference = $true
+        Pop-Location
+    }
+
+    $env:LIB = 'KIRI_CALLER_LIB'
+    try {
+        Probe $cache $opts 0 @('(?m)^KIRI local cold target=', 'test runtime_input \.\.\. ok', 'test no_inherited_linker_search \.\.\. ok')
+    } finally { Remove-Item Env:LIB }
     Put "$project\input" 'fail'
     Probe $cache $opts 101 @('(?m)^KIRI local retained target=', '(?m)^\s*Fresh winprobe v', 'test runtime_input \.\.\. FAILED')
     Put "$project\input" 'pass'
