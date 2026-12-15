@@ -72,6 +72,22 @@ In a multi-file fixture, the first implementation refused the runner’s `0002` 
 
 Each cell is one build on Linux ARM64 with Rust 1.94.0 and an empty target directory. These times exclude the separately launched test programs. Under both masks, a corrupt cache entry caused a clean rebuild; editing the library itself also rebuilt all four units and its failing test stayed red. This was not a network-cache, retained-Cargo or ripgrep comparison.
 
+## Cold local builds: NativeLink’s `error_tests`
+
+How long does each local workflow take to build and run the same 14 tests? On NativeLink `f22e642f`, we ran stock Bazel, plain Cargo and Kiri `809bb149` with its result cache disabled (`--kiri-control`). Each arm built the parent, then a revision that changed the transport-error predicate in `nativelink-error/src/lib.rs`. **Both builds started empty**: the edited build had neither a retained target nor a cache seeded by the parent.
+
+| Local workflow | Parent, seconds | Edited revision, seconds |
+|---|---:|---:|
+| Stock Bazel | 230.2 (187.1–286.8) | 235.6 (189.4–253.2) |
+| Plain Cargo | 24.8 (24.3–25.8) | 25.1 (24.4–25.5) |
+| Kiri, uncached Cargo control | 26.6 (26.2–27.3) | 26.7 (26.1–27.3) |
+
+Times are median (min–max), from client start through the final fresh verdict. Six repeats used all six orderings of the three workflows on one ARM64 `c8g.4xlarge`, 16 jobs, with prefetched dependencies, network disabled and the OS page cache dropped before every cell. Each Bazel output base and Cargo target started empty. Bazel’s install base was pre-extracted, its server started cold, and it could not reuse test results. All 36 cells passed the same 14 named cases. An earlier attempt with an incompletely cleaned output directory was discarded.
+
+**What did Kiri itself cost?** Against plain Cargo on the same SDK and profile, Kiri’s median *within-repeat* overhead was **+1.8 s on the parent and +1.5 s on the edit**. It did not accelerate either cold build. Both Cargo arms selected `-p nativelink-error --test error_tests --profile bazelref`; the trial profile inherited `dev` with `opt-level=0`, `debug=0`, `strip="none"` and `incremental=false`.
+
+**Why not quote a Kiri-to-Bazel speedup?** Bazel 9.3.1 built `//nativelink-error:integration_tests/error_tests_test` under the stock project configuration: **1,983 of its 2,519 spawns per cell were native C/C++ compilations**, including its hermetic runtimes. It also ran rustfmt and Clippy. Bazel used Rust 1.92.0, clang/lld 22.1.8, glibc 2.28 stubs and optimized host tools. The Cargo arms used Rust 1.97.1, GCC 14.2, GNU ld 2.44, glibc 2.41 and unoptimized host tools; selected `tokio` and `hyper-util` features also differed. These are times for two ways of delivering the same test verdict, **not** identical compiler workloads, remote execution, or a full-workspace comparison.
+
 ## Identical-revision restores
 
 ### NativeLink: empty local target, populated storage server
