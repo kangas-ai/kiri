@@ -5,9 +5,20 @@
 | Editing locally with an intact `target/` | Retained Cargo, not a clean rebuild | On ripgrep, plain Cargo reached the same verdict 0.4–0.7 s sooner on edits. Kiri avoided no additional compilations. |
 | Cold CI: no target, no build results | Plain Cargo with an empty target | On NativeLink’s 14 `error_tests`, uncached Kiri added 1.8 s on the parent and 1.5 s on the edit (median paired overhead). Budget publication separately if seeding readers. |
 | Fresh reader, **same revision** already published | Clean Cargo for a rebuild; independent Kiri reader for a restore | Kiri restored NativeLink’s test programs in 9.3 s with zero compiles. Fresh execution took **another 43.9 s**. On ripgrep, restore **and** fresh execution took 1.51 s. |
-| Fresh runner **after an edit**, only parent published | Clean Cargo on the edit; retained Cargo is local-loop context | The final cache key missed. NativeLink rebuilt all 717 units; ripgrep made 79 compiler calls versus 64 clean. Do not count a later reader of the published edit as cross-revision reuse. |
+| Fresh runner **after an edit**, only parent published | Clean Cargo on the edit; retained Cargo is local-loop context | NativeLink rebuilt all 717 units. On ripgrep, a private-disk reader installed one parent `cfg-if` unit for integration and none for `ignore`. Both suites still took longer than the clean and retained Cargo controls. |
 
 These are workload results, not release-wide speed ratios. The storage trials below compiled locally; only the [remote execution trials](#remote-execution-which-actions-ran-on-workers) placed compiler work on workers.
+
+## What can an empty runner reuse after an edit?
+
+**An unchanged dependency can survive an application edit even when the final build key misses.** In one Linux ARM64 development fixture (Rust/Cargo 1.100.1, private disk store, no remote execution), the parent built a small application and `cfg-if` 1.0.5. We changed the application but left its test expectation unchanged. The reader started with an empty target and only the read-only parent store.
+
+| | Parent writer | First edited reader |
+|---|---|---|
+| Compiler work | Compiled `cfg-if` and the app | Verified and restored the parent’s `cfg-if` products; compiled only the app |
+| Fresh `parent_value` test | Passed | Failed with exit 101, as it did under clean Cargo |
+
+The reader read 15,271 bytes from local storage, uploaded nothing and made no network calls. This proves reuse of one real compiler output set, not a network-cache speedup or general registry coverage. On ripgrep, restoring that dependency also avoided one compilation, but the lookup and build together took longer than plain Cargo. Prefer retained Cargo as the baseline when a developer already has a warm target.
 
 ## ripgrep: local edits and empty runners
 
@@ -24,7 +35,18 @@ Each edit started with its own checkout and parent-primed target. Kiri used `loc
 
 All 603 named outcomes matched plain Cargo. Only `feature::f1404_nothing_searched_warning` failed in the deliberate red case. The observed `rg` output matched in every arm. **Kiri added 0.4–0.7 s on edits and removed no compilations relative to retained Cargo.** The initial unedited builds took 14.5 s for Kiri and 13.4 s for Cargo (64 compiler calls each).
 
-### With only the parent in shared storage
+### First edit with only the parent on private disk
+
+On ripgrep `3e85c6c1` with Kiri `9eee0a9f` and Rust 1.100.1 (Linux ARM64), the reader started with an empty target after a CLI warning edit. For the first time on this workload, the integration run verified **and installed** a `cfg-if` unit from the parent: the installed key matched the parent manifest’s `.rlib`, `.rmeta` and dep-info. That avoided one compile, not a rebuild of the suite. The `ignore` run installed nothing.
+
+| Edited suite | Kiri reader | Clean Cargo control (`--kiri-control`) | Plain Cargo, retained target |
+|---|---:|---:|---:|
+| `-p ripgrep --test integration` (386 cases) | 35.42 s / 61 compiles | 31.86 s / 62 | 3.59 s / 2 |
+| `-p ignore --lib` (217 cases) | 14.23 s / 17 compiles | 12.35 s / 17 | 0.072 s / 0 |
+
+Each cell is one command timed through fresh tests, excluding parent setup and the separate CLI checks. All 603 named outcomes matched across the three edited arms: only `feature::f1404_nothing_searched_warning` failed, as intended. The edited `rg` emitted the same warning on stderr, no stdout and exit status 2 in all three arms; its type list and search output also matched. **Neither suite was faster than either baseline.** This was local storage, not a shared-cache transfer or an exact-revision restore.
+
+### Earlier shared-storage trial: two-suite totals
 
 The shared-cache trial used unmodified ripgrep `3e85c6c1`, Kiri `59532193` and Buildbarn storage without execution workers. The writer and read-only reader had separate identities. Each row measures the same pair of Cargo requests: the 386-case `ripgrep` integration suite and 217-case `ignore` library suite. One observation per cell; wall time includes fresh tests. Counts are compiler calls for the pair, not unique crates.
 
