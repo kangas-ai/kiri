@@ -74,6 +74,9 @@ fn configuration(root: &Path, cargo_owned: bool) -> Result<Option<String>> {
     );
     if cargo_owned {
         for (key, value) in env::vars_os() {
+            // Windows looks up environment names without regard to ASCII case.
+            #[cfg(windows)]
+            let key = key.to_ascii_uppercase();
             let k = key.as_encoded_bytes();
             ensure!(
                 !k.starts_with(b"CARGO_")
@@ -172,8 +175,8 @@ fn inactive_target_config(
             };
             // Preserve the existing narrow cfg rule, not a general cfg evaluator.
             if selector == r#"cfg(all(target_os = "windows", target_env = "msvc"))"# {
-                return host == HOST
-                    && build_target == HOST
+                return matches!(host, "aarch64-unknown-linux-gnu" | "aarch64-apple-darwin")
+                    && build_target == host
                     && opts.len() == 1
                     && opts.get("rustflags").is_some_and(strings);
             }
@@ -364,8 +367,14 @@ async fn cargo_owned_id(
     target: Option<&str>,
 ) -> Result<String> {
     ensure!(
-        cfg!(target_arch = "aarch64") && cfg!(any(target_os = "linux", target_os = "macos")),
-        "cargo-owned requires a qualified native ARM64 host"
+        cfg!(any(
+            all(
+                target_arch = "aarch64",
+                any(target_os = "linux", target_os = "macos")
+            ),
+            all(windows, target_arch = "x86_64", target_env = "msvc")
+        )),
+        "unsupported native cargo-owned host"
     );
     let tool = |name: &'static str| async move {
         let output = host_tool(name)?.arg("-Vv").output().await?;
@@ -376,7 +385,7 @@ async fn cargo_owned_id(
                     .lines()
                     .any(|l| l.strip_prefix("host: ") == Some(HOST))
                 && report.lines().any(|l| l == "release: 1.100.1"),
-            "cargo-owned requires pinned native ARM64 tools"
+            "cargo-owned requires pinned native tools"
         );
         Ok::<_, anyhow::Error>(output.stdout)
     };
@@ -475,7 +484,7 @@ async fn cargo_owned_id(
     }
     let graph: Graph = serde_json::from_slice(&out.stdout)?;
     ensure!(
-        graph.workspace_root == root,
+        normal_path(&graph.workspace_root)? == root,
         "invoke from the workspace root"
     );
     if let Some(name) = package {
@@ -495,9 +504,9 @@ async fn cargo_owned_id(
     for member in graph.packages {
         match member.source.as_deref() {
             None => {
-                let p = member.manifest_path;
+                let p = normal_path(&member.manifest_path)?;
                 ensure!(
-                    p.starts_with(root) && normal_path(&p)? == p,
+                    p.starts_with(root) && regular(&p),
                     "external or aliased workspace input"
                 );
                 let digest = Blob::read(fs::File::open(&p)?)?;
@@ -545,7 +554,7 @@ fn local_options<'a>(
     let mut target = None;
     while let Some(flag) = args.next() {
         match flag.as_str() {
-            "--target" if owned && op == "build" => {
+            "--target" if owned && op == "build" && !cfg!(windows) => {
                 let triple = args.next().context("missing cross target")?.as_str();
                 ensure!(
                     triple != HOST
@@ -710,12 +719,11 @@ mod selector_tests {
             local_options(owned, op, &args).is_ok()
         };
         let triple = "x86_64-pc-windows-gnu";
-        assert!(parse(true, "build", &["--target", triple]));
-        assert!(parse(
-            true,
-            "build",
-            &["--target", "riscv64gc-unknown-linux-gnu"]
-        ));
+        assert_eq!(parse(true, "build", &["--target", triple]), !cfg!(windows));
+        assert_eq!(
+            parse(true, "build", &["--target", "riscv64gc-unknown-linux-gnu"]),
+            !cfg!(windows)
+        );
         assert!(!parse(false, "build", &["--target", triple]));
         assert!(!parse(true, "test", &["--target", triple]));
         assert!(!parse(true, "check", &["--target", triple]));
@@ -730,6 +738,25 @@ mod selector_tests {
         ] {
             assert!(!parse(true, "build", flags), "{flags:?}");
         }
+    }
+
+    #[test]
+    fn native_windows_config_must_be_provably_inactive() {
+        let windows = "x86_64-pc-windows-msvc";
+        let linux = "aarch64-unknown-linux-gnu";
+        let builtins = format!("{windows}\r\n{linux}\r\n");
+        let allowed = |selector, host| {
+            let table = format!("[target.'{selector}']\nrustflags=['--invalid']")
+                .parse()
+                .unwrap();
+            inactive_target_config(&table, host, host, &builtins)
+        };
+        let cfg = r#"cfg(all(target_os = "windows", target_env = "msvc"))"#;
+        assert!(!allowed(cfg, windows));
+        assert!(allowed(cfg, linux));
+        assert!(!allowed(windows, windows));
+        assert!(allowed(linux, windows));
+        assert!(!allowed("unknown-selector", windows));
     }
 
     #[test]
