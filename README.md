@@ -67,7 +67,7 @@ Our first priority for 1.0 is reuse **after an edit**: if only the application c
 
 ## Platform support
 
-Linux ARM64 and x86-64 run the regular client tests. The configured shared-cache trials use Linux ARM64. The packaged CLI also runs native `local` tests on Apple Silicon and Windows x64 MSVC. Apple Silicon supports pinned-toolchain `--cargo-owned` workspace edits; Windows qualification currently covers default local mode, not retained workspace parity. Neither native host has qualified parent-only shared-cache reuse. Cross-compilation is outside the 1.0 scope; see the [roadmap](ROADMAP.md) for the distinction between experiments and supported workflows.
+Linux ARM64 and x86-64 run the regular client tests. The configured shared-cache trials use Linux ARM64. The packaged CLI also runs native `local` tests on Apple Silicon and Windows x64 MSVC. On Apple Silicon and Windows x64 MSVC, the packaged CLI is tested with the pinned toolchain and a retained `--cargo-owned` workspace target. The [Windows probe](docs/qualification.md#windows-local-mode-qualification) compares a dependency edit and a runtime-only edit with clean Cargo. Neither native host has qualified parent-only shared-cache reuse. Cross-compilation is outside the 1.0 scope; see the [roadmap](ROADMAP.md) for the distinction between experiments and supported workflows.
 
 [Remote execution](docs/remote-execution.md) is a separate experiment. In the shared-cache example above, a cache miss does not send a compiler job to a remote worker.
 
