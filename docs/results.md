@@ -53,13 +53,24 @@ Publishing the parent took **13.4 s**, 79 compiler calls and 105 MB uploaded. An
 
 Each edit got a separate cache seeded with the parent only. Each initial reader lookup missed both final keys in 0.12 s. Even the CLI-only edit rebuilt all 17 compiler actions for the `ignore` test request. The last column is an **identical-revision restore**, not reuse across edits. Named verdicts matched in every arm, including the deliberate failure on the reader. An initial retained-Cargo control used archive timestamps that made an edit appear older than its build; it was discarded and repeated with real in-place edits. A separate disk-only verification passed all 603 cases and refused an active Cargo configuration; it is not counted as a network hit.
 
+A later after-edit implementation still declined the original explicit native target (`aarch64-unknown-linux-gnu`). With only the parent seeded, the green edit took **11.69 s / 79 compiler calls**, versus **11.32 s / 64** for clean Cargo and **3.03 s / 2** for retained Cargo. The red edit took **11.63 s / 79**, versus **11.37 s / 64** clean and **3.11 s / 2** retained. No compiler outputs were restored. All named verdicts matched, including the one expected integration failure. One observation per cell; an exploratory command requesting an undefined profile is not a measurement without `--target`.
+
+With explicit native targets admitted, the same experiment reached the next check: **no eligible source unit**. Kiri made no per-unit cache lookup. The green and red edits each took **11.24 s / 79 compiler calls**; clean Cargo took 10.96 and 11.08 s / 64, and retained Cargo took 2.94 and 2.95 s / 2. All named verdicts still matched. The prospective leaf path accepts a dependency-free library written as simple functions or a flat module facade. None of the nine `*/src/lib.rs` candidates at the pinned revision fits that language. For example, the small `grep` facade re-exports external crates; `ignore` builds a linked test program with nine external library operands. Merely admitting more Rust syntax would not make those operands safe to reuse.
+
 **Would fetching just the unchanged `ignore` test be worthwhile?** With matching compiler arguments, environment and sandbox paths, the parent and CLI edit produced the same 29,744,512-byte executable and dep-info; all 217 cases passed fresh. Compiling that final unit with its dependencies ready took **1.62 s**. Four warm-store observations put connection, fetch, digest verification and installation together at **0.162–0.235 s** (logical payload bytes; compressed wire bytes unknown). But preparing the isolated compiler replay took **3.38 s**, and verifying it by tracing took **3.32 s**. Adding a file at a previously absent linker lookup changed the observed inputs without changing the executable. Comparing output bytes alone would have missed it. No parent restore was admitted. An earlier 2.22 s compile produced a different, 31.5 MB executable with incremental compilation and an explicit linker; it is not the matching control.
 
 ### Unit reuse: what the smaller fixtures show
 
 A bounded parent-cache fixture restored one unchanged dependency-free library: the application edit compiled three units rather than four on a fresh target. Editing the library instead compiled all four, with no hits, and preserved the deliberate test failure. The seeded build took **9.83 s** versus **8.70 s** clean: avoiding a compile did not win on wall time.
 
-A later multi-file fixture exposed a different result. On a parent-only application edit the two eligible keys were unchanged, but no library had been published: the client refused the runner’s `0002` file-creation mask before reaching the cache. Four compiler calls and **10.02 s** on the edited build versus four calls and **8.66 s** for the clean control; zero restored units. These are development fixtures, not ripgrep measurements. A fix to preserve output permission semantics is awaiting Linux qualification; there is no measured speedup for it.
+In a multi-file fixture, the first implementation refused the runner’s `0002` file-creation mask before publishing anything: four compiler calls, no hit. A successor preserved the compiler’s actual output modes. With only the parent cached on private disk, an application edit then restored one unchanged library and compiled three units instead of four. It was still **1.34 s slower** than the clean control under each mask:
+
+| File-creation mask | Edited build, parent cached | Edited build, clean control |
+|---|---:|---:|
+| `0002` | 10.098 s | 8.757 s |
+| `0022` | 10.088 s | 8.751 s |
+
+Each cell is one build on Linux ARM64 with Rust 1.94.0 and an empty target directory. These times exclude the separately launched test programs. Under both masks, a corrupt cache entry caused a clean rebuild; editing the library itself also rebuilt all four units and its failing test stayed red. This was not a network-cache, retained-Cargo or ripgrep comparison.
 
 ## Identical-revision restores
 
