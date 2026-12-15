@@ -59,7 +59,14 @@ Each edit got a separate cache seeded with the parent only. Each initial reader 
 
 A bounded parent-cache fixture restored one unchanged dependency-free library: the application edit compiled three units rather than four on a fresh target. Editing the library instead compiled all four, with no hits, and preserved the deliberate test failure. The seeded build took **9.83 s** versus **8.70 s** clean: avoiding a compile did not win on wall time.
 
-A later multi-file fixture exposed a different result. On a parent-only application edit the two eligible keys were unchanged, but no library had been published: the client refused the runner’s `0002` file-creation mask before reaching the cache. Four compiler calls and **10.02 s** on the edited build versus four calls and **8.66 s** for the clean control; zero restored units. These are development fixtures, not ripgrep measurements. A fix to preserve output permission semantics is awaiting Linux qualification; there is no measured speedup for it.
+In a multi-file fixture, the first implementation refused the runner’s `0002` file-creation mask before publishing anything: four compiler calls, no hit. A successor preserved the compiler’s actual output modes. With only the parent cached on private disk, an application edit then restored one unchanged library and compiled three units instead of four. It was still **1.34 s slower** than the clean control under each mask:
+
+| File-creation mask | Edited build, parent cached | Edited build, clean control |
+|---|---:|---:|
+| `0002` | 10.098 s | 8.757 s |
+| `0022` | 10.088 s | 8.751 s |
+
+Each cell is one build on Linux ARM64 with Rust 1.94.0 and an empty target directory. These times exclude the separately launched test programs. Under both masks, a corrupt cache entry caused a clean rebuild; editing the library itself also rebuilt all four units and its failing test stayed red. This was not a network-cache, retained-Cargo or ripgrep comparison.
 
 ## Identical-revision restores
 
