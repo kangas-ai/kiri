@@ -138,6 +138,15 @@ A cold `cargo kiri build --workspace --tests --profile smol --kiri-out "$fresh_e
 
 ## Remote execution: which actions ran on workers?
 
+On NativeLink `f22e642f`, two successful cold builds used the **same six-slot worker capacity and SDK image**, with fresh stores for each. These are build times, not times to a test verdict:
+
+| Requested build | Elapsed | Placement |
+|---|---:|---|
+| Bazel `build //...` | 731.7 s | 3,022 remote actions, 2,760 internal operations, zero local spawns |
+| Experimental Kiri: `build --workspace --lib --bins --tests --profile smol` | 424.6 s | 171 verified remote compiler results, 551 local compilations, zero cache hits |
+
+Bazel used the documented non-Nix Rust toolchain selection: 213 of 215 targets built; two examples were platform-incompatible, not failed. Its critical path was 313.9 s. Dependency fetch (20.9 s) and earlier toolchain downloads were outside the timed interval. The core Rust 1.97.1 compiler and standard library matched. **The requested outputs did not:** Bazel also checked Clippy and formatting, built HTML documentation and 12 doctest targets, and built its own native runtimes. Kiri built Cargo libraries, binaries and test harnesses; it did not supply the extra checks and docs. The two walls do not establish a like-for-like speedup.
+
 - **Fixed Rust graph:** the experimental Kiri driver built five libraries and a final object on NativeLink. Worker records showed six starts cold, none on an identical repeat, and four after changing a shared leaf (two unchanged actions hit). A separate minimal `no_std` action emitted the same 1,064-byte object as the local control. These are compiler actions, not a Cargo workspace build.
 - **NativeLink `error_tests`:** Bazel ran 2,519 remote actions with no local fallback on one 32-slot worker; the observation was 131 s and all 14 cases passed fresh. Kiri has **no equivalent remote result**. Two clean local builds with the same seed produced 471 identical artifacts and the same executable; all 14 cases passed. The final compiler action alone had 704 files totaling 1,305,812,741 bytes, with a largest file of 151,933,806 bytes, above the driver's original 512 MiB action and 128 MiB file limits. Streaming transport tests or a local link with prebuilt dependencies are not an end-to-end remote build.
 - **A real Cargo dependency edge:** a network-isolated local control rebuilt `prost` and passed its 511,428-byte `.rmeta` (not its `.rlib`) to `prost_types`. All six declared outputs—dep-info, metadata and link archive for each crate—matched the reference build. This demonstrates local output parity, not two worker executions or a speedup.
