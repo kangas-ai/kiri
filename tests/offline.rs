@@ -375,9 +375,20 @@ fn configured_source_is_preserved_and_bound() -> Result<()> {
     fs::write(&path, text)?;
     // The clean arm and the replayed harness must actually see the reviewed
     // file at its original path; hashing it and then omitting it is not parity.
-    fs::write(src.join("app/src/lib.rs"), format!("#[test] fn sum() {{ assert_eq!(std::fs::read_to_string(\"/src/.cargo/config.toml\").unwrap(), {text:?}); }}"))?;
-    let invoke = |role: &str, control: bool| -> Result<_> {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_cargo-kiri"));
+    fs::write(src.join("app/src/lib.rs"), format!("#[test] fn sum() {{ assert_eq!(std::fs::read_to_string(\"/src/.cargo/config.toml\").unwrap(), {text:?}); }}\n#[test] fn deliberate_failure() {{ panic!() }}"))?;
+    // Linux ELF ignores trailing data outside its loadable segments. This
+    // changes the client's file digest without changing any executable code.
+    let original = Path::new(env!("CARGO_BIN_EXE_cargo-kiri"));
+    let repacked = tmp.path().join("cargo-kiri");
+    let size = fs::copy(original, &repacked)?;
+    use std::io::Write;
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&repacked)?
+        .write_all(b"Kiri offline qualification\n")?;
+    assert!(repacked.metadata()?.len() > size);
+    let invoke = |client: &Path, role: &str, control: bool, test: &str| -> Result<_> {
+        let mut cmd = Command::new(client);
         cmd.env_clear()
             .env("KIRI_PROOF_SOURCE", &src)
             .env("KIRI_PROOF_CACHE", &store)
@@ -394,7 +405,7 @@ fn configured_source_is_preserved_and_bound() -> Result<()> {
         if control {
             cmd.arg("--kiri-control");
         }
-        let out = cmd.output()?;
+        let out = cmd.args(["--", "--exact", test]).output()?;
         let log = String::from_utf8(out.stderr)?;
         let stats: Value = serde_json::from_str(
             log.lines()
@@ -402,26 +413,47 @@ fn configured_source_is_preserved_and_bound() -> Result<()> {
                 .find_map(|s| s.strip_prefix("KIRI "))
                 .context("missing metrics")?,
         )?;
-        Ok((out.status.success(), String::from_utf8(out.stdout)?, stats))
+        Ok((out.status.code(), String::from_utf8(out.stdout)?, stats))
     };
-    for (role, control, expected) in [
-        ("writer", true, "uncached-cargo"),
-        ("writer", false, "published"),
-        ("reader", false, "hit"),
-    ] {
-        let (ok, stdout, stats) = invoke(role, control)?;
-        assert!(ok && stdout.contains("test sum ... ok"), "{stats}");
-        assert_eq!(stats["outcome"], expected);
-        if role == "reader" {
-            assert_eq!(stats["compiles"], 0);
-        }
+    let (code, stdout, control) = invoke(original, "writer", true, "sum")?;
+    assert!(
+        code == Some(0) && stdout.contains("test sum ... ok"),
+        "{control}"
+    );
+    assert_eq!(control["outcome"], "uncached-cargo");
+    let (code, stdout, seed) = invoke(original, "writer", false, "sum")?;
+    assert!(
+        code == Some(0) && stdout.contains("test sum ... ok"),
+        "{seed}"
+    );
+    assert_eq!(seed["outcome"], "published");
+    // Same role, source, SDK, policy and harness arguments; only client bytes differ.
+    let (code, stdout, hit) = invoke(&repacked, "writer", false, "sum")?;
+    assert!(
+        code == Some(0) && stdout.contains("test sum ... ok"),
+        "{hit}"
+    );
+    // Replay a different test from the very same program: never reuse the verdict.
+    let (code, stdout, failed_test) = invoke(&repacked, "reader", false, "deliberate_failure")?;
+    assert!(
+        code == Some(101) && stdout.contains("test deliberate_failure ... FAILED"),
+        "{failed_test}"
+    );
+    for replay in [hit, failed_test] {
+        assert_eq!(replay["outcome"], "hit");
+        assert_eq!(replay["recipe"], seed["recipe"]);
+        assert_eq!(replay["manifest"], seed["manifest"]);
+        assert_eq!(replay["compiles"], 0);
+        assert_eq!(replay["launched"], 1);
     }
     fs::write(&path, format!("{text}# byte change\n"))?;
-    let (ok, _, stats) = invoke("reader", false)?;
-    assert!(!ok && stats["outcome"] == "failed");
+    let (code, stdout, stats) = invoke(&repacked, "reader", false, "sum")?;
+    assert!(code == Some(1) && !stdout.contains("test sum") && stats["outcome"] == "failed");
+    assert_eq!(stats["reason"], "reader-cache-miss");
     fs::write(path, "[target.aarch64-unknown-linux-gnu]\nrustflags=[]\n")?;
-    let (ok, stdout, stats) = invoke("writer", false)?;
-    assert!(!ok && !stdout.contains("test sum") && stats["outcome"] == "failed");
+    let (code, stdout, stats) = invoke(&repacked, "writer", false, "sum")?;
+    assert!(code == Some(1) && !stdout.contains("test sum") && stats["outcome"] == "failed");
+    assert_eq!(stats["reason"], "unsupported root Cargo config");
     Ok(())
 }
 
