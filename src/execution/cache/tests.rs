@@ -52,7 +52,9 @@ async fn trial(store: &Fake, forced: bool, cached: bool, submits: &Cell<u32>) ->
         skip: forced,
         graph: true,
     };
-    let (_, info) = resolve(store, &action, spec, |_s| {
+    let result = resolve(store, &action, spec, |submitted| {
+        // Observe what reaches the submitter, not just what the receipt reports.
+        assert_eq!(submitted.skip, forced || store.probes.get() != 0);
         submits.set(submits.get() + 1);
         std::future::ready(Ok(Completion {
             name_digest: Blob::bytes(b"operation"),
@@ -61,13 +63,13 @@ async fn trial(store: &Fake, forced: bool, cached: bool, submits: &Cell<u32>) ->
             waits: 0,
         }))
     })
-    .await?;
+    .await;
     if forced {
         assert!(store.seen.borrow().is_empty());
     } else {
         assert_eq!(store.seen.borrow().as_slice(), &[action]);
     }
-    Ok(info)
+    result.map(|(_, info)| info)
 }
 
 #[tokio::test]
@@ -133,6 +135,63 @@ async fn miss_can_report_either_server_disposition_but_eviction_and_forced_run_s
         .is_err());
     }
     Ok(())
+}
+
+#[tokio::test]
+async fn incomplete_or_ambiguous_ac_result_neither_hits_nor_submits() {
+    let mut no_digest = good();
+    no_digest.files[0].digest = None;
+    let mut extra = good();
+    extra.files.extend(good().files);
+    let mut linked = good();
+    linked.links.push(Default::default());
+    let mut truncated = good();
+    truncated.files[0].digest.as_mut().unwrap().size -= 1;
+    for result in [ActionResult::default(), no_digest, extra, linked, truncated] {
+        let s = store(Ok(Some(result)), None);
+        let calls = Cell::new(0);
+        assert!(trial(&s, false, false, &calls).await.is_err());
+        assert_eq!((calls.get(), s.probes.get()), (0, 0));
+    }
+}
+
+#[tokio::test]
+async fn read_race_requires_exact_item_and_confirmed_absence() {
+    let out = Blob::bytes(b"control");
+    let missing = || anyhow::Error::from(MissingRead(out.clone()));
+    for (error, recheck, expect_probes, evicted) in [
+        (missing(), Ok(true), 1, true),
+        (missing(), Ok(false), 1, false),
+        (missing(), Err(anyhow::anyhow!("CAS unavailable")), 1, false),
+        (
+            MissingRead(Blob::bytes(b"other")).into(),
+            Ok(true),
+            0,
+            false,
+        ),
+        (tonic::Status::not_found("RPC").into(), Ok(true), 0, false),
+        (anyhow::anyhow!("corrupt payload"), Ok(true), 0, false),
+    ] {
+        let probes = Cell::new(0);
+        let usable = after_read_error(&out, error, async {
+            probes.set(probes.get() + 1);
+            recheck
+        })
+        .await;
+        assert_eq!(probes.get(), expect_probes);
+        let s = store(Ok(Some(good())), Some(usable));
+        let calls = Cell::new(0);
+        let resolution = trial(&s, false, false, &calls).await;
+        if evicted {
+            let info = resolution.unwrap();
+            assert_eq!(info.client_ac, Lookup::Evicted);
+            assert_eq!(info.skip_cache_lookup, Some(true));
+            assert_eq!(calls.get(), 1);
+        } else {
+            assert!(resolution.is_err());
+            assert_eq!(calls.get(), 0);
+        }
+    }
 }
 
 #[tokio::test]

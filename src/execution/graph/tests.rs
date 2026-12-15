@@ -5,6 +5,7 @@ use crate::{
 };
 use prost::Message;
 use std::cell::RefCell;
+use tokio::sync::oneshot;
 use Unit::*;
 
 fn artifact(unit: Unit) -> Blob {
@@ -132,8 +133,12 @@ enum Fault {
     Denied,
     Corrupt,
 }
+// Gates let a test choose the completion order without sleeps or a live worker.
+type Gate = (oneshot::Sender<()>, oneshot::Receiver<Result<()>>);
+
 struct Fake {
     fault: Fault,
+    gates: RefCell<BTreeMap<Unit, Gate>>,
     calls: RefCell<Vec<(Unit, bool)>>,
     available: RefCell<BTreeSet<Unit>>,
     reads: RefCell<Vec<Blob>>,
@@ -144,6 +149,7 @@ impl Fake {
     fn new(fault: Fault) -> Self {
         Self {
             fault,
+            gates: Default::default(),
             calls: Default::default(),
             available: Default::default(),
             reads: Default::default(),
@@ -151,12 +157,24 @@ impl Fake {
             peak: Cell::new(0),
         }
     }
+
+    fn hold(&self, unit: Unit) -> (oneshot::Receiver<()>, oneshot::Sender<Result<()>>) {
+        let (entered, waiting) = oneshot::channel();
+        let (release, outcome) = oneshot::channel();
+        self.gates.borrow_mut().insert(unit, (entered, outcome));
+        (waiting, release)
+    }
 }
 impl Worker for Fake {
     async fn compile(&self, unit: Unit, deps: Outputs, force: bool) -> Result<Record> {
         self.calls.borrow_mut().push((unit, force));
         self.concurrent.set(self.concurrent.get() + 1);
         self.peak.set(self.peak.get().max(self.concurrent.get()));
+        let gate = self.gates.borrow_mut().remove(&unit);
+        if let Some((entered, outcome)) = gate {
+            entered.send(()).unwrap();
+            outcome.await??;
+        }
         tokio::task::yield_now().await;
         self.concurrent.set(self.concurrent.get() - 1);
         if unit == Leaf && self.fault == Fault::Denied {
@@ -234,6 +252,48 @@ async fn bounded_diamond_runs_shared_once_and_downloads_only_final() -> Result<(
             }
         );
         assert_eq!(w.reads.borrow().as_slice(), &[artifact(Answer)]);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn middle_advances_past_held_shared_and_fatal_error_drops_pending_sibling() -> Result<()> {
+    for fail_middle in [false, true] {
+        let w = Fake::new(Fault::None);
+        let (shared_entered, release_shared) = w.hold(Shared);
+        let (middle_entered, release_middle) = w.hold(Middle);
+        let controls = async move {
+            shared_entered.await.unwrap();
+            // Leaf's completion must admit Middle without waiting for Shared.
+            middle_entered.await.unwrap();
+            if fail_middle {
+                release_middle
+                    .send(Err(anyhow::anyhow!("bad middle output")))
+                    .unwrap();
+                Some(release_shared)
+            } else {
+                release_middle.send(Ok(())).unwrap();
+                release_shared.send(Ok(())).unwrap();
+                None
+            }
+        };
+        // Watchdog for regressions that deadlock; channel events, not time, set the order.
+        let (result, held) = timeout(Duration::from_secs(10), async {
+            tokio::join!(schedule::schedule(&w), controls)
+        })
+        .await?;
+        let mut calls = w.calls.borrow().clone();
+        calls.sort();
+        if let Some(release) = held {
+            assert_eq!(result.err().unwrap().to_string(), "bad middle output");
+            assert!(release.send(Ok(())).is_err(), "Shared future still alive");
+            assert_eq!(calls, [(Leaf, false), (Middle, false), (Shared, false)]);
+            assert!(w.reads.borrow().is_empty());
+        } else {
+            assert_eq!(result?.jobs.len(), ALL.len());
+            assert_eq!(calls, ALL.map(|unit| (unit, false)));
+            assert_eq!(w.reads.borrow().as_slice(), &[artifact(Answer)]);
+        }
     }
     Ok(())
 }
