@@ -4,6 +4,12 @@
 
 Kiri needs two kinds of storage. The **action cache (AC)** answers “which result was published for this recipe?” The **content-addressable store (CAS)** answers “give me the bytes with this digest and size.” An AC entry is a reference, not a guarantee that all its objects are still available.
 
+## What changes a configured build’s cache key?
+
+Rebuilding the Kiri client does not by itself change the recipe. Configured workspace and compiler-unit keys bind a versioned build contract and the embedded build scripts instead of the CLI executable bytes. The SDK, policy scope, source and request still matter. Result and payload verification and writer authorization are unchanged. Operators may separately pin the executable they deploy.
+
+Maintainers: bump the build contract when compiler invocation semantics, sandbox inputs, output capture or accepted manifests change incompatibly. Do not bump it for a logging or export-only change that preserves those semantics. Switching from binary-keyed recipes causes a one-time action-cache miss; Kiri does not reinterpret or rewrite old entries.
+
 ## A remote lookup
 
 1. Encode the recipe hash and size in a versioned `kiri-index-v1` command. The resulting action digest is the key for `GetActionResult` in the configured instance.

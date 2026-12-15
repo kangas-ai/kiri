@@ -303,16 +303,22 @@ fi
 exec /usr/bin/date "$@"
 "#;
 
-pub fn scripts(work: &Path) -> Result<()> {
-    for (name, code) in [
-        ("watch", WATCH),
-        ("record", RUNNER),
-        ("date", DATE),
-        ("leaf", crate::leaves::CLIENT),
-    ] {
+// Bump when a change to invocation construction, sandbox semantics, captured
+// outputs, or manifest interpretation makes old compiler results incompatible.
+// Client packaging, logging, and verified export I/O are not compiler inputs.
+const BUILD_CONTRACT: &str = "kiri/configured-build/1";
+const BUILD_SCRIPTS: [(&str, &str); 4] = [
+    ("watch", WATCH),
+    ("record", RUNNER),
+    ("date", DATE),
+    ("leaf", crate::leaves::CLIENT),
+];
+
+pub fn scripts(work: &Path) -> Result<Blob> {
+    for (name, code) in BUILD_SCRIPTS {
         policy::install(work, name, code)?;
     }
-    Ok(())
+    Blob::of(&(BUILD_CONTRACT, BUILD_SCRIPTS))
 }
 
 // Read only regular files in dedicated scratch. A workspace-controlled link must

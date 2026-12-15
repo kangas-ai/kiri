@@ -367,8 +367,7 @@ async fn linux_run(start: Instant, argv: &[String], args: &[String]) -> Result<b
     let work = tmp.path();
     let source = policy::snapshot(&policy, work, &req).await?;
     req.git = vendor::load(work, &req.cwd, Path::new(policy::SDK), req.units)?;
-    cargo::scripts(work)?;
-    let driver = Blob::read(File::open(std::env::current_exe()?)?)?;
+    let build_contract = cargo::scripts(work)?;
     let bwrap = Blob::read(File::open("/usr/bin/bwrap")?)?;
     let kernel = fs::read_to_string("/proc/sys/kernel/osrelease")?;
     let platform = Blob::of(&(
@@ -382,7 +381,7 @@ async fn linux_run(start: Instant, argv: &[String], args: &[String]) -> Result<b
         &policy.commit_env,
         &kernel,
         &bwrap,
-        &driver,
+        &build_contract,
     ))?;
     let input = Blob::of(&(&platform, &source, &req))?;
     #[cfg(feature = "offline-proof")]
@@ -507,7 +506,7 @@ async fn linux_run(start: Instant, argv: &[String], args: &[String]) -> Result<b
                 &policy.generated_dirs,
                 &kernel,
                 &bwrap,
-                &driver,
+                &build_contract,
             ))?;
             units::build(&remote, &policy, work, &req, &source, &unit_platform).await?
         } else if leaves::enabled(&policy, &req) {
@@ -520,7 +519,7 @@ async fn linux_run(start: Instant, argv: &[String], args: &[String]) -> Result<b
                 policy.jobs,
                 &kernel,
                 &bwrap,
-                &driver,
+                &build_contract,
                 &req,
             ))?;
             leaves::build(&remote, &policy, work, &req, &realm, &source).await?
