@@ -115,11 +115,50 @@ On an unchanged ten-member workspace, Kiri restored 4.84 GB substantially faster
 
 The four output inventories matched in every repetition. These timings do not measure changed-source reuse, network transfer or fresh test execution.
 
+## NativeLink v1.10.0: local compilation with network storage
+
+On [NativeLink `852ef395`](https://github.com/TraceMachina/nativelink/tree/852ef395), changing one file in `nativelink-error` cost Kiri all **695 local compiler calls** again. The parent’s whole-build cache entry missed, and the writer uploaded about **5.8 GB**. Without an edit, the entry hit, but Kiri still fetched about **5.86 GB** in the nominally retained arm. The driver preserved a directory Kiri did not use: ordinary Kiri invocations had fresh scratch and no retained export or receipt. This was not a measurement of verified local Kiri reuse. Bazel transferred nothing with its own outputs retained.
+
+| Starting state | Bazel build phase, seconds | Kiri build phase, seconds |
+|---|---:|---:|
+| Cold stores and outputs | 236.3 (226.9–258.6) | 155.9 (155.3–170.2) |
+| Edited source, only parent cached, empty outputs | 78.9 (78.4–81.0), **failed rustfmt** | 155.3 (155.2–169.1) |
+| Unchanged source, empty outputs | 39.4 (39.3–39.8) | 29.2 (29.1–30.8) |
+| Unchanged source, retained outputs | 2.3 (2.3–2.4) | 29.2 (29.1–31.1) |
+
+Times are medians (min–max) of three alternating repeats on the same ARM64 `c8g.4xlarge`, 16 jobs, with separate cache instances on NativeLink 1.9.5. These are **build-phase measurements, not times to a passing verdict**. Both arms had prefetched dependency archives; the Cargo toolchain SDK was also prebuilt. No RE arm was measured on this storage-only pin.
+
+Bazel 9.3.1 built `//...` (215 targets, including hermetic LLVM/glibc and rustfmt/Clippy checks), then ran `test //... --nocache_test_results`. Kiri `809bb149` ran `cargo kiri test --workspace --tests --profile bazelref` (686 Cargo units, 158 harnesses) with an added profile: opt-level 0, no debuginfo, no stripping, no incremental compilation. The default development profile ran out of memory while linking. The requested outputs and checks differ, so the two columns are **not a client speed ratio**.
+
+Neither workflow delivered a full green test suite. Bazel’s edited build failed its formatting check in all three repeats; only 44, 92 and 111 of 163 test targets ran. In full Bazel runs the MongoDB test timed out every time and the namespace test failed twice in nine runs. Kiri stopped at its first failing harness because the sandbox lacked system CA certificates (22 passed, one failed, one ignored); this Kiri revision refused `--no-fail-fast`. Separately, an independent Kiri reader restored just `error_tests` and passed all 14 cases in 0.70 s with zero compiles; there was no corresponding Bazel cell for that subset.
+
 ## NativeLink: building the full workspace locally
 
 A cold `cargo kiri build --workspace --tests --profile smol --kiri-out "$fresh_export"` completed in **198.1 s** on Linux ARM64 (`c8g.4xlarge`, 16 jobs; `fresh_export` names a new absolute path). This was a development build of Kiri, not a released binary, driving NativeLink `f22e642f` with Cargo/rustc 1.97.1, lockfile `8a734d2b`, and workload SDK `a32ea5f6`. The SDK includes 575 locked registry packages and the locked Git dependency `ginepro`. The offline-proof client started with an empty private disk cache and recorded 717 local compiler calls, 704 Cargo units, 11 probes, one final-key miss, zero unit reads and 179 payload objects (1.52 GB). **No tests were launched and no remote worker was used.** The 351.9 s Bazel seed above is not a matched baseline: different targets, code generation, and cache transport. There is no paired cold-build or edited-build speed ratio yet.
 
 ## Remote execution: which actions ran on workers?
+
+On NativeLink `f22e642f`, two successful cold builds used the **same six-slot worker capacity and SDK image**, with fresh stores for each. These are build times, not times to a test verdict:
+
+| Requested build | Elapsed | Placement |
+|---|---:|---|
+| Bazel `build //...` | 731.7 s | 3,022 remote actions, 2,760 internal operations, zero local spawns |
+| Experimental Kiri: `build --workspace --lib --bins --tests --profile smol` | 424.6 s | 171 verified remote compiler results, 551 local compilations, zero cache hits |
+
+Bazel used the documented non-Nix Rust toolchain selection: 213 of 215 targets built; two examples were platform-incompatible, not failed. Its critical path was 313.9 s. Dependency fetch (20.9 s) and earlier toolchain downloads were outside the timed interval. The core Rust 1.97.1 compiler and standard library matched. **The requested outputs did not:** Bazel built HTML documentation, generated protocol sources and 12 doctest targets, as well as native runtimes. Its build configured lint and format aspects but did not request their check output groups. Kiri built Cargo libraries, binaries and test harnesses, without the documentation phase. The two walls do not establish a like-for-like speedup.
+
+**Adding native Cargo checks and docs.** A separate cold run on the same six-slot image measured one continuous **600.2 s** from the start of the Kiri build through HTML generation. All four requested phases passed; no tests were launched:
+
+| Phase | Wall | Work observed |
+|---|---:|---|
+| Kiri workspace build | 461.19 s | 252 verified remote compilations, 470 local; none of the workspace crates compiled remotely |
+| Clippy | 90.88 s | 354 checks and 117 compilations, all local; 65 flags from the Bazel configuration plus package lints |
+| `cargo fmt --all --check` | 1.21 s | Local, clean, using the pinned nightly formatter |
+| HTML documentation | 46.95 s | 13 packages documented locally, 78 checks and 9 compilations |
+
+Clippy and `cargo doc` did not reuse Kiri’s 1.5 GB build export. That repeated work was observed; how much time sharing outputs could save was **not measured**. Clippy and formatting were additional work in the Cargo sequence: Bazel’s stock build did not request those output groups. Adding the build and HTML phase times gives **508.14 s**, but HTML ran after lint, so this is not a measured cold build-plus-docs wall.
+
+Two concrete output differences remain. Bazel executed 12 `RustdocTest` actions, each invoking `rustdoc --test` for one crate during the build. The 12 target files are copies of the same replay executable, not 12 individual test cases. The wrapper records the child’s exit code and can report a successful build action even when doctests fail. Those exit-code files and named snippet results were not retained, so neither the number of snippets run nor their verdicts is known. The measured Cargo workflow omitted this work; a comparison covering it would need `cargo test --doc` for the same 12 packages within the same timed run. For the protocol sources, SHA-256 and size agree for the generated and checked-in `lib.rs`; **all 18 generated `*.pb.rs` files differ** from their checked-in counterparts at the same revision. The digest comparison does not establish a behavioral difference. Neither the observed 600.2 s wall nor the 508.14 s subtotal establishes a like-for-like speedup against Bazel’s 731.7 s.
 
 - **Fixed Rust graph:** the experimental Kiri driver built five libraries and a final object on NativeLink. Worker records showed six starts cold, none on an identical repeat, and four after changing a shared leaf (two unchanged actions hit). A separate minimal `no_std` action emitted the same 1,064-byte object as the local control. These are compiler actions, not a Cargo workspace build.
 - **NativeLink `error_tests`:** Bazel ran 2,519 remote actions with no local fallback on one 32-slot worker; the observation was 131 s and all 14 cases passed fresh. Kiri has **no equivalent remote result**. Two clean local builds with the same seed produced 471 identical artifacts and the same executable; all 14 cases passed. The final compiler action alone had 704 files totaling 1,305,812,741 bytes, with a largest file of 151,933,806 bytes, above the driver's original 512 MiB action and 128 MiB file limits. Streaming transport tests or a local link with prebuilt dependencies are not an end-to-end remote build.
