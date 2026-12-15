@@ -163,7 +163,22 @@ Bazel used the documented non-Nix Rust toolchain selection: 213 of 215 targets b
 
 Clippy and `cargo doc` did not reuse Kiri’s 1.5 GB build export. That repeated work was observed; how much time sharing outputs could save was **not measured**. Clippy and formatting were additional work in the Cargo sequence: Bazel’s stock build did not request those output groups. Adding the build and HTML phase times gives **508.14 s**, but HTML ran after lint, so this is not a measured cold build-plus-docs wall.
 
-Two concrete output differences remain. Bazel executed 12 `RustdocTest` actions, each invoking `rustdoc --test` for one crate during the build. The 12 target files are copies of the same replay executable, not 12 individual test cases. The wrapper records the child’s exit code and can report a successful build action even when doctests fail. Those exit-code files and named snippet results were not retained, so neither the number of snippets run nor their verdicts is known. The measured Cargo workflow omitted this work; a comparison covering it would need `cargo test --doc` for the same 12 packages within the same timed run. For the protocol sources, SHA-256 and size agree for the generated and checked-in `lib.rs`; **all 18 generated `*.pb.rs` files differ** from their checked-in counterparts at the same revision. The digest comparison does not establish a behavioral difference. Neither the observed 600.2 s wall nor the 508.14 s subtotal establishes a like-for-like speedup against Bazel’s 731.7 s.
+**Build, HTML and doctests, without lint or formatting.** One cold observation measured 707.30 s from build start through doctest exit: 487.01 s for the Kiri workspace build, 77.16 s for Cargo HTML across 13 packages and 143.14 s for one joint Cargo doctest command across 12 packages. All three commands exited zero. Of 722 compiler invocations, 252 ran remotely and 470 locally; none of the 179 workspace units ran remotely. There were no cache hits. Selecting the packages together resolved the compile failure seen with `nativelink-metric` in isolation, but Cargo discovered **zero doctests**. This is not a time to passing snippets or to a fresh integration-test verdict.
+
+To reproduce the command scope on the pinned NativeLink checkout and Rust 1.97.1, start with cold build state, offline dependencies, a fresh `CARGO_TARGET_DIR` and an unused absolute `export_dir`. Run these phases in order without resetting Cargo’s target between HTML and doctests:
+
+```bash
+packages=(-p nativelink-macro -p nativelink-metric-macro-derive -p nativelink-metric
+          -p nativelink-error -p nativelink-config -p nativelink-redis-tester
+          -p nativelink-util -p nativelink-store -p nativelink-worker
+          -p nativelink-scheduler -p nativelink-service -p nativelink-sim)
+cargo kiri build --workspace --lib --bins --tests --profile smol \
+  --kiri-control --kiri-cold-remote --kiri-out "$export_dir"
+cargo doc --locked --offline --profile smol --no-deps "${packages[@]}" -p nativelink-proto
+cargo test --locked --offline --profile smol --doc "${packages[@]}"
+```
+
+Bazel’s 731.7 s build is still not an equivalent workload. Its 12 `RustdocTest` actions invoked `rustdoc --test` once per crate; the target files are copies of a replay executable, not snippet verdicts. The wrapper can succeed when a child fails, and neither the child exit-code files nor named results were retained. Bazel’s snippet count and outcomes are therefore unknown, not zero. The generated protocol `lib.rs` matched Cargo’s checked-in copy by size and SHA-256, but all 18 generated `*.pb.rs` files differed from their checked-in counterparts. That establishes a difference in inputs, not necessarily in behavior.
 
 - **Fixed Rust graph:** the experimental Kiri driver built five libraries and a final object on NativeLink. Worker records showed six starts cold, none on an identical repeat, and four after changing a shared leaf (two unchanged actions hit). A separate minimal `no_std` action emitted the same 1,064-byte object as the local control. These are compiler actions, not a Cargo workspace build.
 - **NativeLink `error_tests`:** Bazel ran 2,519 remote actions with no local fallback on one 32-slot worker; the observation was 131 s and all 14 cases passed fresh. Kiri has **no equivalent remote result**. Two clean local builds with the same seed produced 471 identical artifacts and the same executable; all 14 cases passed. The final compiler action alone had 704 files totaling 1,305,812,741 bytes, with a largest file of 151,933,806 bytes, above the driver's original 512 MiB action and 128 MiB file limits. Streaming transport tests or a local link with prebuilt dependencies are not an end-to-end remote build.
