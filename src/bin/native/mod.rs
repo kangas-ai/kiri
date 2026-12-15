@@ -2,6 +2,7 @@
 //! was started, no diagnostics were replayed, and normal exec is still correct.
 mod identity;
 mod shape;
+const OUT: &str = "/target/debug/deps";
 mod store;
 #[cfg(test)]
 mod tests;
@@ -144,7 +145,7 @@ pub(super) fn attempt(next: &OsStr, raw: &[OsString]) -> Option<ExitCode> {
         .iter()
         .map(|s| Some(s.to_str()?.to_owned()))
         .collect::<Option<Vec<_>>>()?;
-    let call = shape::call(&args)?;
+    let call = shape::call(args.iter().map(String::as_str), OUT).ok()?;
     let key = identity::identify(&args, &call).ok()?;
     let db = disk::Remote::private(PathBuf::from(identity::CACHE), true).ok()?;
     let rt = tokio::runtime::Builder::new_current_thread().build().ok()?;
