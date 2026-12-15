@@ -1,5 +1,5 @@
 # Native pwsh, packaged CLI only. Keep the fixture out of the release checkout.
-param([switch]$Consumer)
+param([switch]$Consumer, [switch]$CargoOwned)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $repo = (Resolve-Path "$PSScriptRoot/..").Path
@@ -27,9 +27,11 @@ $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid, 'Ful
 $cache = "$base\private cache"
 $project = "$base\workspace edit"
 function Put($name, $value) { [IO.File]::WriteAllText($name, $value) }
-function Probe([string]$store, [string[]]$options, [int]$code, [string[]]$required, [switch]$Refusal) {
+function Probe([string]$store, [string[]]$options, [int]$code, [string[]]$required, [switch]$Refusal, [switch]$PassThru) {
     $PSNativeCommandUseErrorActionPreference = $false
-    $lines = @(& $cargo kiri local $store @options 2>&1 | ForEach-Object { "$_" })
+    $mode = @()
+    if ($CargoOwned) { $mode = @('--cargo-owned') }
+    $lines = @(& $cargo kiri local @mode $store @options 2>&1 | ForEach-Object { "$_" })
     $actual = $LASTEXITCODE
     $log = $lines -join "`n"
     Write-Host $log
@@ -37,6 +39,7 @@ function Probe([string]$store, [string[]]$options, [int]$code, [string[]]$requir
         if (!$actual -or $log -match '(?m)^KIRI local .*target=') { throw 'expected refusal before target selection' }
     } elseif ($actual -ne $code) { throw "expected exit $code; got $actual" }
     foreach ($pattern in $required) { if ($log -notmatch $pattern) { throw "missing $pattern" } }
+    if ($PassThru) { return $log }
 }
 try {
     if (!$Consumer) {
@@ -67,7 +70,12 @@ try {
             # Parent owns the logs. Don't pass job environment or log credentials.
             $stdout = "$base\child.stdout"
             $stderr = "$base\child.stderr"
-            $p = Start-Process $pwsh -WorkingDirectory $stage -ArgumentList @('-NoProfile','-NonInteractive','-File',"$stage\probe.ps1",'-Consumer') -Credential $cred -LoadUserProfile -UseNewEnvironment -RedirectStandardOutput $stdout -RedirectStandardError $stderr -Wait -PassThru
+            $childArgs = @('-NoProfile','-NonInteractive','-File',"$stage\probe.ps1",'-Consumer')
+            if ($CargoOwned) {
+                Copy-Item "$PSScriptRoot\check-windows-member-edit.ps1" $stage
+                $childArgs += '-CargoOwned'
+            }
+            $p = Start-Process $pwsh -WorkingDirectory $stage -ArgumentList $childArgs -Credential $cred -LoadUserProfile -UseNewEnvironment -RedirectStandardOutput $stdout -RedirectStandardError $stderr -Wait -PassThru
             Write-Host "Standard-user pwsh exited $($p.ExitCode)"
             Get-Content -LiteralPath $stdout,$stderr
             if ($p.ExitCode -ne 0) { throw "standard user acceptance failed ($($p.ExitCode))" }
@@ -85,44 +93,49 @@ try {
     $env:HOME = $env:USERPROFILE
     New-Item -ItemType Directory $cache, "$project\src" | Out-Null
     Set-Location $project
-    Put "$project\Cargo.toml" "[package]`nname='winprobe'`nversion='0.1.0'`nedition='2021'`n"
-    $test = '#[test] fn runtime_input() { assert_eq!(std::fs::read_to_string("input").unwrap(), "pass"); }'
-    $test += ' #[test] fn no_inherited_linker_search() { assert_ne!(std::env::var("LIB").as_deref(), Ok("KIRI_CALLER_LIB")); }'
-    Put "$project\src\lib.rs" $test
-    $opts = @('test','--lib','--verbose')
-    Put "$project\input" 'pass'
+    if ($CargoOwned) {
+        $opts = @('test','-p','app','--test','contract','--verbose')
+        & "$PSScriptRoot\check-windows-member-edit.ps1"
+    } else {
+        Put "$project\Cargo.toml" "[package]`nname='winprobe'`nversion='0.1.0'`nedition='2021'`n"
+        $test = '#[test] fn runtime_input() { assert_eq!(std::fs::read_to_string("input").unwrap(), "pass"); }'
+        $test += ' #[test] fn no_inherited_linker_search() { assert_ne!(std::env::var("LIB").as_deref(), Ok("KIRI_CALLER_LIB")); }'
+        Put "$project\src\lib.rs" $test
+        $opts = @('test','--lib','--verbose')
+        Put "$project\input" 'pass'
 
-    # The admin install does not prove that the standard account can discover
-    # the MSVC linker and SDK. Use the same staged Cargo, PATH and fixture,
-    # but a sibling checkout so Cargo.lock and target never prime Kiri's probe.
-    $control = "$base\plain Cargo control"
-    Copy-Item -LiteralPath $project -Destination $control -Recurse
-    Push-Location -LiteralPath $control
-    try {
-        Write-Host 'Standard-user plain Cargo link-and-run control started.'
-        $PSNativeCommandUseErrorActionPreference = $false
-        $output = @(& $cargo @opts --offline 2>&1 | ForEach-Object { "$_" })
-        $status = $LASTEXITCODE
-        $output | ForEach-Object { Write-Host $_ }
-        if ($status -ne 0 -or $output -notcontains 'test runtime_input ... ok') {
-            throw "Standard-user plain Cargo did not link and run runtime_input (exit $status); Kiri not tested."
+        # The admin install does not prove that the standard account can discover
+        # the MSVC linker and SDK. Use the same staged Cargo, PATH and fixture,
+        # but a sibling checkout so Cargo.lock and target never prime Kiri's probe.
+        $control = "$base\plain Cargo control"
+        Copy-Item -LiteralPath $project -Destination $control -Recurse
+        Push-Location -LiteralPath $control
+        try {
+            Write-Host 'Standard-user plain Cargo link-and-run control started.'
+            $PSNativeCommandUseErrorActionPreference = $false
+            $output = @(& $cargo @opts --offline 2>&1 | ForEach-Object { "$_" })
+            $status = $LASTEXITCODE
+            $output | ForEach-Object { Write-Host $_ }
+            if ($status -ne 0 -or $output -notcontains 'test runtime_input ... ok') {
+                throw "Standard-user plain Cargo did not link and run runtime_input (exit $status); Kiri not tested."
+            }
+            Write-Host 'Standard-user plain Cargo linked and ran runtime_input; testing Kiri next.'
+        } finally {
+            $PSNativeCommandUseErrorActionPreference = $true
+            Pop-Location
         }
-        Write-Host 'Standard-user plain Cargo linked and ran runtime_input; testing Kiri next.'
-    } finally {
-        $PSNativeCommandUseErrorActionPreference = $true
-        Pop-Location
-    }
 
-    $env:LIB = 'KIRI_CALLER_LIB'
-    try {
-        Probe $cache $opts 0 @('(?m)^KIRI local cold target=', 'test runtime_input \.\.\. ok', 'test no_inherited_linker_search \.\.\. ok')
-    } finally { Remove-Item Env:LIB }
-    Put "$project\input" 'fail'
-    Probe $cache $opts 101 @('(?m)^KIRI local retained target=', '(?m)^\s*Fresh winprobe v', 'test runtime_input \.\.\. FAILED')
-    Put "$project\input" 'pass'
-    Probe $cache $opts 0 @('(?m)^KIRI local retained target=', '(?m)^\s*Fresh winprobe v', 'test runtime_input \.\.\. ok')
-    Put "$project\src\lib.rs" ($test + "`n#[test] fn workspace_edit() {}")
-    Probe $cache $opts 0 @('(?m)^KIRI local cold target=', 'test workspace_edit \.\.\. ok')
+        $env:LIB = 'KIRI_CALLER_LIB'
+        try {
+            Probe $cache $opts 0 @('(?m)^KIRI local cold target=', 'test runtime_input \.\.\. ok', 'test no_inherited_linker_search \.\.\. ok')
+        } finally { Remove-Item Env:LIB }
+        Put "$project\input" 'fail'
+        Probe $cache $opts 101 @('(?m)^KIRI local retained target=', '(?m)^\s*Fresh winprobe v', 'test runtime_input \.\.\. FAILED')
+        Put "$project\input" 'pass'
+        Probe $cache $opts 0 @('(?m)^KIRI local retained target=', '(?m)^\s*Fresh winprobe v', 'test runtime_input \.\.\. ok')
+        Put "$project\src\lib.rs" ($test + "`n#[test] fn workspace_edit() {}")
+        Probe $cache $opts 0 @('(?m)^KIRI local cold target=', 'test workspace_edit \.\.\. ok')
+    }
 
     $other = (New-Item -ItemType Directory "$base\other").FullName
     $everyone = [Security.Principal.SecurityIdentifier]::new('S-1-1-0')
