@@ -98,6 +98,59 @@ fn configuration(root: &Path, cargo_owned: bool) -> Result<Option<String>> {
     Ok(Some(fs::read_to_string(config)?))
 }
 
+// A PATH basename for a trusted preinstalled C driver, never a path, command
+// line or shell. Only the exact selected built-in target may activate it.
+fn linker_driver(name: &str) -> bool {
+    name.len() <= 128
+        && name.split('-').all(|part| {
+            !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        })
+        && matches!(name.rsplit('-').next(), Some("gcc" | "clang"))
+}
+
+// local_options only supplies a triple for an explicit Cargo-owned build. A
+// matching runner is active configuration, not an inactive selector: `build`
+// never dispatches it. Admit one literal program, not arguments or shell text.
+fn unused_build_runner(value: &toml::Value) -> bool {
+    let name = match value {
+        toml::Value::String(s) => Some(s.as_str()),
+        toml::Value::Array(a) if a.len() == 1 => a[0].as_str(),
+        _ => None,
+    };
+    name.is_some_and(|s| {
+        let basename = s.strip_prefix("./").unwrap_or(s);
+        s.len() <= 128
+            && basename
+                .bytes()
+                .next()
+                .is_some_and(|b| b.is_ascii_alphanumeric())
+            && basename
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+    })
+}
+
+fn cross_config(table: &toml::Table, triple: &str) -> bool {
+    table.len() == 1
+        && table
+            .get("target")
+            .and_then(toml::Value::as_table)
+            .is_some_and(|targets| {
+                targets.len() == 1
+                    && targets
+                        .get(triple)
+                        .and_then(toml::Value::as_table)
+                        .is_some_and(|options| {
+                            !options.is_empty()
+                                && options.iter().all(|(key, value)| match key.as_str() {
+                                    "linker" => value.as_str().is_some_and(linker_driver),
+                                    "runner" => unused_build_runner(value),
+                                    _ => false,
+                                })
+                        })
+            })
+}
+
 fn inactive_target_config(
     table: &toml::Table,
     host: &str,
@@ -308,6 +361,7 @@ async fn cargo_owned_id(
     config: Option<String>,
     flags: &[String],
     package: Option<&str>,
+    target: Option<&str>,
 ) -> Result<String> {
     ensure!(
         cfg!(target_arch = "aarch64") && cfg!(any(target_os = "linux", target_os = "macos")),
@@ -350,22 +404,34 @@ async fn cargo_owned_id(
         ensure!(executable(&exe), "expected direct toolchain executables");
         tools.insert(name, Blob::read(fs::File::open(exe)?)?);
     }
-    // No --target, build.target or Cargo environment overrides survive admission.
-    // When cross builds are supported, pass the selected build target here too.
-    let config = if let Some(text) = config {
-        let table = text
-            .parse::<toml::Table>()
-            .map_err(|_| anyhow::anyhow!("unsupported root Cargo config"))?;
+    let config = if config.is_some() || target.is_some() {
         let list = host_tool("rustc")?
             .args(["--print", "target-list"])
             .output()
             .await?;
         ensure!(list.status.success(), "rustc target list unavailable");
-        ensure!(
-            inactive_target_config(&table, HOST, HOST, std::str::from_utf8(&list.stdout)?),
-            "unsupported root Cargo config"
-        );
-        Some(Blob::bytes(text.as_bytes()))
+        let builtins = std::str::from_utf8(&list.stdout)?;
+        if let Some(triple) = target {
+            ensure!(
+                builtins.lines().any(|t| t == triple),
+                "expected a built-in rustc target"
+            );
+        }
+        if let Some(text) = config {
+            let table = text
+                .parse::<toml::Table>()
+                .map_err(|_| anyhow::anyhow!("unsupported root Cargo config"))?;
+            ensure!(
+                match target {
+                    Some(triple) => cross_config(&table, triple),
+                    None => inactive_target_config(&table, HOST, HOST, builtins),
+                },
+                "unsupported root Cargo config"
+            );
+            Some(Blob::bytes(text.as_bytes()))
+        } else {
+            None
+        }
     } else {
         None
     };
@@ -373,14 +439,16 @@ async fn cargo_owned_id(
     let lock = root.join("Cargo.lock");
     ensure!(regular(&lock), "cargo-owned requires regular Cargo.lock");
     let out = host_tool("cargo")?
-        .args([
-            "metadata",
-            "--locked",
-            "--offline",
-            "--format-version=1",
-            "--filter-platform",
-            HOST,
-        ])
+        .args(["metadata", "--locked", "--offline", "--format-version=1"])
+        // Cross builds can compile host build-dependencies and target dependencies.
+        // Check the whole graph rather than admitting only the native half.
+        .args(
+            target
+                .is_none()
+                .then_some(["--filter-platform", HOST])
+                .into_iter()
+                .flatten(),
+        )
         .args(
             flags
                 .iter()
@@ -440,7 +508,7 @@ async fn cargo_owned_id(
         }
     }
     let (dev, ino) = workspace_id(root)?;
-    Ok(Blob::of(&(
+    let native_id = Blob::of(&(
         "kiri/cargo-owned/1",
         root,
         dev,
@@ -453,12 +521,20 @@ async fn cargo_owned_id(
         cargo,
         rustc,
     ))?
-    .hash)
+    .hash;
+    match target {
+        None => Ok(native_id),
+        Some(triple) => Ok(Blob::of(&("kiri/cargo-owned-cross/1", native_id, triple))?.hash),
+    }
 }
 
 // Keep Cargo's option grammar closed. In particular, package IDs and target
 // globs are not literal names; never pass them through as selectors.
-fn local_options<'a>(owned: bool, op: &str, flags: &'a [String]) -> Result<Option<&'a str>> {
+fn local_options<'a>(
+    owned: bool,
+    op: &str,
+    flags: &'a [String],
+) -> Result<(Option<&'a str>, Option<&'a str>)> {
     ensure!(
         matches!(op, "build" | "check" | "test"),
         "unsupported local operation or option"
@@ -466,8 +542,21 @@ fn local_options<'a>(owned: bool, op: &str, flags: &'a [String]) -> Result<Optio
     let mut args = flags.iter();
     let mut package = None;
     let mut named_test = None;
+    let mut target = None;
     while let Some(flag) = args.next() {
         match flag.as_str() {
+            "--target" if owned && op == "build" => {
+                let triple = args.next().context("missing cross target")?.as_str();
+                ensure!(
+                    triple != HOST
+                        && triple.len() <= 128
+                        && triple.contains('-')
+                        && triple.split('-').all(|part| !part.is_empty()
+                            && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')),
+                    "expected a literal cross target"
+                );
+                ensure!(target.replace(triple).is_none(), "duplicate cross target");
+            }
             "-p" | "--package" | "--test" if owned => {
                 let value = args.next().context("missing local selector name")?.as_str();
                 ensure!(
@@ -514,7 +603,7 @@ fn local_options<'a>(owned: bool, op: &str, flags: &'a [String]) -> Result<Optio
                 ))),
         "select a single test target"
     );
-    Ok(package)
+    Ok((package, target))
 }
 
 pub async fn run(args: &[String]) -> Result<bool> {
@@ -523,7 +612,7 @@ pub async fn run(args: &[String]) -> Result<bool> {
     let [directory, op, flags @ ..] = &args[usize::from(cargo_owned)..] else {
         anyhow::bail!("local /absolute/private/cache build|check|test [flags]");
     };
-    let package = local_options(cargo_owned, op, flags)?;
+    let (package, triple) = local_options(cargo_owned, op, flags)?;
     let root = env::current_dir()?;
     #[cfg(unix)]
     let root = root.canonicalize()?;
@@ -558,7 +647,7 @@ pub async fn run(args: &[String]) -> Result<bool> {
         (
             "cargo-owned-v1",
             "cargo-owned ",
-            Ok(cargo_owned_id(&root, config, flags, package).await?),
+            Ok(cargo_owned_id(&root, config, flags, package, triple).await?),
         )
     } else {
         ("host-v2", "", identity(&root).await)
@@ -613,6 +702,84 @@ pub async fn run(args: &[String]) -> Result<bool> {
 #[cfg(test)]
 mod selector_tests {
     use super::*;
+
+    #[test]
+    fn cross_build_requires_a_literal_owned_target() {
+        let parse = |owned, op, flags: &[&str]| {
+            let args = flags.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+            local_options(owned, op, &args).is_ok()
+        };
+        let triple = "x86_64-pc-windows-gnu";
+        assert!(parse(true, "build", &["--target", triple]));
+        assert!(parse(
+            true,
+            "build",
+            &["--target", "riscv64gc-unknown-linux-gnu"]
+        ));
+        assert!(!parse(false, "build", &["--target", triple]));
+        assert!(!parse(true, "test", &["--target", triple]));
+        assert!(!parse(true, "check", &["--target", triple]));
+        for flags in [
+            &["--target"][..],
+            &["--target", "../../escape"],
+            &["--target", "x.json"],
+            &["--target", "--release"],
+            &["--target", triple, "--target", triple],
+            &["--target", triple, "--target-dir", "/tmp"],
+            &["--target", triple, "--config", "build.target-dir='bad'"],
+        ] {
+            assert!(!parse(true, "build", flags), "{flags:?}");
+        }
+    }
+
+    #[test]
+    fn cross_build_config_bounds_selected_driver_and_unused_runner() {
+        let triple = "x86_64-pc-windows-gnu";
+        let valid = |selector, options: &str, target: Option<&str>| {
+            let text = format!("[target.{selector}]\n{options}");
+            let table = text.parse().unwrap();
+            match target {
+                Some(t) => cross_config(&table, t),
+                None => inactive_target_config(&table, HOST, HOST, triple),
+            }
+        };
+        let driver = "linker='x86_64-w64-mingw32-gcc'";
+        assert!(valid(triple, driver, Some(triple)));
+        assert!(!valid(triple, driver, None));
+        assert!(!valid("other-unknown-gnu", driver, Some(triple)));
+        for options in [
+            "runner='probe-runner'",
+            "runner='./probe-runner'",
+            "linker='gcc'\nrunner=['probe-runner']",
+        ] {
+            assert!(valid(triple, options, Some(triple)), "{options}");
+            assert_eq!(valid(triple, options, None), !options.contains("linker"));
+            assert!(!valid(triple, options, Some("another-unknown-gnu")));
+        }
+        for options in [
+            "runner=''",
+            "runner='../probe'",
+            "runner='sh -c whoami'",
+            "runner=['sh','-c','true']",
+            "runner={command='probe'}",
+            "linker='/bin/sh'",
+            "linker='sh'",
+            "linker='gcc -v'",
+            "linker='../gcc'",
+            "linker='a;sh-gcc'",
+            "rustflags=['-o','outside']",
+            "linker='clang'\n[build]\ntarget-dir='outside'",
+            "runner='probe-runner'\nrustflags=[]",
+        ] {
+            assert!(!valid(triple, options, Some(triple)), "{options}");
+        }
+        // Previously allowed only because this native selector was inactive.
+        assert!(!valid(
+            "x86_64-unknown-linux-musl",
+            "rustflags=['--invalid']",
+            Some("x86_64-unknown-linux-musl")
+        ));
+    }
 
     #[test]
     fn selectors_are_literal_cargo_owned_arguments_only() {
