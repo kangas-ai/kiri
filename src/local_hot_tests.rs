@@ -90,10 +90,38 @@ fn handoff_checks_installed_program_bytes_and_exact_mode() -> Result<()> {
         .is_err());
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
     doc.verify_installed_programs(tmp.path(), &mut local::Io::default())?;
+    doc.meta.executable.insert(name.into());
+    let dest = tmp.path().join("export");
     change_with_same_mtime(&path, b"abce")?;
-    assert!(doc
-        .verify_installed_programs(tmp.path(), &mut local::Io::default())
-        .is_err());
+    assert!(export_tree(tmp.path(), &dest, &doc, ExportMode::ConsumePrivatePrograms).is_err());
+    assert!(!dest.exists());
+    fs::write(&path, b"abcd")?;
+    let (io, _) = export_tree(tmp.path(), &dest, &doc, ExportMode::ConsumePrivatePrograms)?;
+    assert_eq!((io.moved_files, io.read_bytes, io.written_bytes), (1, 4, 0));
+    assert!(!path.exists());
+    doc.verify_installed_programs(&dest, &mut local::Io::default())?;
+
+    let alias = tmp.path().join("alias");
+    fs::write(&alias, b"abcd")?;
+    fs::hard_link(&alias, &path)?;
+    let dest = tmp.path().join("aliased-export");
+    let (io, _) = export_tree(tmp.path(), &dest, &doc, ExportMode::ConsumePrivatePrograms)?;
+    assert_eq!(io.moved_files, 0);
+    fs::write(alias, b"zzzz")?;
+    doc.verify_installed_programs(&dest, &mut local::Io::default())?;
+
+    // Opt in with an operator-provided directory on a second filesystem.
+    if let Some(other_fs) = std::env::var_os("KIRI_TEST_CROSS_DEVICE_DIR") {
+        let other = tempfile::tempdir_in(other_fs)?;
+        assert_ne!(other.path().metadata()?.dev(), tmp.path().metadata()?.dev());
+        fs::remove_file(&path)?;
+        fs::write(&path, b"abcd")?;
+        let dest = other.path().join("export");
+        let (io, _) = export_tree(tmp.path(), &dest, &doc, ExportMode::ConsumePrivatePrograms)?;
+        assert_eq!((io.moved_files, io.streamed_copies), (0, 1));
+        fs::write(&path, b"zzzz")?;
+        doc.verify_installed_programs(&dest, &mut local::Io::default())?;
+    }
     Ok(())
 }
 
@@ -216,7 +244,7 @@ fn warm_output_generation_is_bound_and_duplicates_are_not_free() -> Result<()> {
         fs::write(root.join(name), b"same")?;
     }
     let dest = root.join("retained");
-    let token = export_tree(root, &dest, &doc, Some(&record))?.1.unwrap();
+    let token = export_tree(root, &dest, &doc, ExportMode::Retain(&record))?.1.unwrap();
     let check = |token: &str, stats: &mut warm::Stats| {
         warm::reuse(&dest, token, &record, &doc, None, 1, stats)
     };
@@ -227,7 +255,7 @@ fn warm_output_generation_is_bound_and_duplicates_are_not_free() -> Result<()> {
     assert_eq!(stats.cas_payload_bytes_avoided, 4);
     assert_eq!(stats.io.written_bytes, 0);
     fs::rename(&dest, root.join("old-generation"))?;
-    let replacement = export_tree(root, &dest, &doc, Some(&record))?.1.unwrap();
+    let replacement = export_tree(root, &dest, &doc, ExportMode::Retain(&record))?.1.unwrap();
     assert_ne!(replacement, token);
     assert!(check(&token, &mut warm::Stats::default()).is_err());
     let a = dest.join("target/a");
