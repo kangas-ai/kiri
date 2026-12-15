@@ -22,6 +22,8 @@ Run the **same request** again with `--verbose`. Read Kiri's target selection fi
 | `local retained` and Cargo `Fresh` | Cargo reused this crate's compiler output. If you requested tests, they still run and can fail. |
 | `local uncached reason=…` | Kiri chose a fresh target for this invocation. See [Reading an uncached reason](#reading-an-uncached-reason). |
 
+On a retained `test --verbose` request, Kiri prints `Reusing the target directory, not a test result.` A test that reads a changed file at runtime can therefore fail even when Cargo reports `Fresh`.
+
 If the build is slow despite `Fresh`, check whether the time is spent **running tests**, not compiling them. For the distinction between an empty target and a warm one in measured workloads, see the [results](results.md).
 
 ## What gets reused

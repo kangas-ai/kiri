@@ -9,7 +9,7 @@ use std::{
 };
 
 fn invoke(root: &Path, cache: &Path, op: &str, code: i32, role: bool) -> Result<String> {
-    Ok(run(root, cache, op, code, role, &[])?.0)
+    Ok(run(root, cache, op, code, role, &["--verbose"])?.0)
 }
 
 fn run(
@@ -25,7 +25,7 @@ fn run(
         .env_clear()
         .args(["kiri", "local"])
         .arg(cache)
-        .args([op, "--verbose"])
+        .arg(op)
         .args(flags)
         .env("KIRI_SENTINEL", "not-for-the-compiler");
     for key in ["PATH", "HOME", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN"] {
@@ -151,7 +151,20 @@ fn checkout_dirty_retained_and_fallback() -> Result<()> {
         "{warm}"
     );
     fs::write(root.join("fail-now"), "")?;
-    ensure!(test(101)?.contains("local retained"));
+    let note = "Reusing the target directory, not a test result.";
+    let (quiet, harness) = run(&root, &cache, "test", 101, false, &[])?;
+    ensure!(
+        quiet.contains("local retained") && !quiet.contains(note),
+        "{quiet}"
+    );
+    ensure!(harness.contains("test check ... FAILED"), "{harness}");
+    let (runtime, harness) = run(&root, &cache, "test", 101, false, &["--verbose"])?;
+    ensure!(
+        runtime.contains("local retained") && runtime.contains("Fresh diskprobe"),
+        "{runtime}"
+    );
+    ensure!(runtime.contains(note) && harness.contains("test check ... FAILED"));
+    ensure!(!cold.contains(note));
     fs::remove_file(root.join("fail-now"))?;
     let old = leaf.metadata()?.modified()?;
     fs::write(&leaf, original.replace('1', "2"))?;
@@ -162,7 +175,14 @@ fn checkout_dirty_retained_and_fallback() -> Result<()> {
     fs::remove_file(&leaf)?;
     test(101)?;
     fs::write(&leaf, original)?;
-    let (build, report) = run(&root, &cache, "build", 0, false, &["--message-format=json"])?;
+    let (build, report) = run(
+        &root,
+        &cache,
+        "build",
+        0,
+        false,
+        &["--verbose", "--message-format=json"],
+    )?;
     // The upstream runner uses --nocapture. Preserve both sides of the layout
     // diagnosis even on success, before the fixture's temporary cache is removed.
     eprintln!(
@@ -175,6 +195,7 @@ fn checkout_dirty_retained_and_fallback() -> Result<()> {
             .any(|l| l == format!("KIRI local retained target={target:?}")),
         "build did not retain the initial target"
     );
+    ensure!(!build.contains(note));
     let source = root.join("src/lib.rs");
     let artifact = verify_rlib(&report, &source, &target)?;
     // Model an incomplete output, not a live crash. All fixture processes have exited.
