@@ -20,6 +20,12 @@ Kiri emits a `KIRI` JSON record. Interpret the fields together:
 
 Don't add elapsed milestones together. A final-only fixture hit should require one index lookup and two object reads (document and executable). That count is specific to the fixture, not a guarantee for every workspace or a count of network RPCs.
 
+### Fresh no-run program exports
+
+On a Linux reader's final-key hit, `--no-run --kiri-out` can move a program from invocation-private scratch into unpublished staging. This applies only to a single-link file on the same filesystem; it never consumes a shared CAS file. For a hard-linked source or a cross-filesystem export, Kiri uses an independent clone or streamed copy instead. Kiri still checks the staged program's digest and exact executable mode before publishing the directory. Writer, control and retained-output exports do not use this move path.
+
+To isolate placement and the installed-file digest check, run `cargo test --release --locked --offline --features offline-proof --test offline compare_program_placement -- --exact --ignored --nocapture`. On macOS ARM64 with Rust 1.100.1, three trials per arm with one freshly written 32 MiB file measured 217–222 ms for streamed copy plus verification (64 MiB read, 32 MiB written), versus 99–100 ms for move plus verification (32 MiB read, no payload writes). This is a **component measurement**: it excludes lookup, CAS transfer, publication and test execution. It does not predict whole-command or cross-filesystem savings.
+
 ## Four useful comparisons
 
 1. **Plain Cargo:** run once with an empty target and again with that target retained. Use no compiler wrapper. A retained target is the baseline for local no-op work.
