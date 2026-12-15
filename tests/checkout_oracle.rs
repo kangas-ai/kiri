@@ -236,6 +236,75 @@ fn checkout_input_mutations_match_clean_cargo() -> Result<()> {
 #[cfg(target_arch = "aarch64")]
 #[test]
 #[ignore = "requires pinned native ARM64 GNU Cargo and no runner policy"]
+fn native_archive_edit_matches_clean_cargo() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let base = tmp.path().canonicalize()?;
+    let root = base.join("project");
+    let cache = base.join("cache");
+    fs::create_dir_all(root.join("src"))?;
+    fs::create_dir(&cache)?;
+    fs::set_permissions(&cache, fs::Permissions::from_mode(0o700))?;
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname='native_probe'\nversion='0.1.0'\nedition='2021'\n",
+    )?;
+    fs::write(
+        root.join("Cargo.lock"),
+        "version=4\n[[package]]\nname='native_probe'\nversion='0.1.0'\n",
+    )?;
+    fs::write(
+        root.join("build.rs"),
+        r#"use std::{env, path::PathBuf, process::Command};
+fn main() {
+    println!("cargo:rerun-if-changed=value.c");
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    let obj = out.join("value.o");
+    assert!(Command::new("cc").args(["-c", "value.c", "-o"]).arg(&obj).status().unwrap().success());
+    assert!(Command::new("ar").arg("crs").arg(out.join("libvalue.a")).arg(obj).status().unwrap().success());
+    println!("cargo:rustc-link-search=native={}", out.display());
+    println!("cargo:rustc-link-lib=static=value");
+}"#,
+    )?;
+    fs::write(
+        root.join("src/lib.rs"),
+        r#"extern "C" { fn native_value() -> i32; }
+#[test] fn linked_value() {
+    std::fs::write("runs/linked_value", "ran").unwrap();
+    assert_eq!(unsafe { native_value() }, 41);
+}"#,
+    )?;
+    let trial = Trial {
+        root: &root,
+        cache: &cache,
+    };
+    let input = root.join("value.c");
+    let parent = "int native_value(void) { return 41; }\n";
+    let flags = ["-p", "native_probe", "--lib"];
+    let green = [("linked_value", "ok")];
+    fs::write(&input, parent)?;
+    let target = trial.compare(&flags, &green, None, "cargo-owned cold")?;
+    // Only the C source changes. A stale archive or test binary stays green.
+    fs::write(&input, parent.replace("41", "42"))?;
+    assert_eq!(
+        trial.compare(
+            &flags,
+            &[("linked_value", "FAILED")],
+            None,
+            "cargo-owned retained"
+        )?,
+        target
+    );
+    fs::write(input, parent)?;
+    assert_eq!(
+        trial.compare(&flags, &green, None, "cargo-owned retained")?,
+        target
+    );
+    Ok(())
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+#[ignore = "requires pinned native ARM64 GNU Cargo and no runner policy"]
 fn locked_workspace_matches_clean_cargo() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let base = tmp.path().canonicalize()?;
@@ -270,7 +339,12 @@ fn locked_workspace_matches_clean_cargo() -> Result<()> {
     fs::write(&main, cli)?;
     fs::write(&lib, "pub fn value() -> u32 { 1 }")?;
     let config = root.join(".cargo/config.toml");
-    fs::write(&config, "[target.'cfg(all(target_os = \"windows\", target_env = \"msvc\"))']\nrustflags=['--invalid']\n[target.x86_64-unknown-linux-musl]\nrustflags=['--invalid']\n")?;
+    let runner = root.join("probe-runner");
+    let marker = root.join("probe-runner.ran");
+    fs::write(&runner, "#!/bin/sh\ntouch \"$0.ran\"\nexit 42\n")?;
+    fs::set_permissions(&runner, fs::Permissions::from_mode(0o700))?;
+    let inactive = "[target.'cfg(all(target_os = \"windows\", target_env = \"msvc\"))']\nrustflags=['--invalid']\n[target.wasm32-wasip1]\nrunner='./probe-runner'\n[target.riscv64gc-unknown-linux-gnu]\nrunner=['./probe-runner']\nrustflags='--invalid'\n";
+    fs::write(&config, inactive)?;
     let trial = Trial {
         root: &root,
         cache: &cache,
@@ -302,17 +376,33 @@ fn locked_workspace_matches_clean_cargo() -> Result<()> {
     );
     fs::write(main, cli.replace("helper::value()", "helper::value() - 21"))?;
     assert_eq!(trial.compare(&integration, &good, None, retained)?, cold);
+    assert_eq!(fs::read_to_string(&config)?, inactive);
+    assert!(!marker.exists());
+    let active = "[target.aarch64-unknown-linux-gnu]\nrunner='./probe-runner'";
     for invalid in [
+        active,
         "[build]\ntarget-dir='elsewhere'",
         "[target.aarch64-unknown-linux-gnu]\nrustflags=[]",
-        "[target.x86_64-unknown-linux-musl]\nrunner='false'",
+        "[target.typo-unknown-linux-gnu]\nrunner='false'",
+        "[target.wasm32-wasip1]\nlinker='false'",
+        "[target.wasm32-wasip1]\nrunner=[]",
+        "[target.wasm32-wasip1]\nrustflags=[1]",
+        "[alias]\nt='test'",
+        "include=['elsewhere.toml']",
+        "[build]\ntarget='i686-unknown-linux-gnu'",
+        "[env]\nX='yes'",
+        "[build]\nrustc-wrapper='false'",
+        "[target.'cfg(unix)']\nrunner='false'",
     ] {
-        fs::write(&config, invalid)?;
+        fs::write(
+            &config,
+            format!("{invalid}\n[target.i686-unknown-linux-gnu]\nrunner='false'\n"),
+        )?;
         let out = Command::new(env!("CARGO_BIN_EXE_cargo-kiri"))
             .current_dir(&root)
             .args(["kiri", "local", "--cargo-owned"])
             .arg(&cache)
-            .arg("check")
+            .arg("test")
             .env_clear()
             .env("HOME", &base)
             .env("PATH", std::env::var_os("PATH").unwrap())
@@ -325,5 +415,25 @@ fn locked_workspace_matches_clean_cargo() -> Result<()> {
             "{log}"
         );
     }
+    assert!(!marker.exists());
+    // Positive control: the same runner is executable and Cargo uses it on host.
+    fs::write(&config, active)?;
+    let target = tempfile::tempdir()?;
+    let control = Command::new("cargo")
+        .current_dir(&root)
+        .env_clear()
+        .env("HOME", &base)
+        .env("PATH", std::env::var_os("PATH").unwrap())
+        .args([
+            "test",
+            "--locked",
+            "--offline",
+            "--test",
+            "cli",
+            "--target-dir",
+        ])
+        .arg(target.path())
+        .output()?;
+    ensure!(!control.status.success() && marker.is_file(), "{control:?}");
     Ok(())
 }

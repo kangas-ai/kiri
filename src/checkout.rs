@@ -37,7 +37,7 @@ fn absent(path: &Path) -> bool {
 
 // Wrappers and build-dir overrides can route host artifacts into other stores. Cargo
 // discovers configuration above the invocation directory as well as in CARGO_HOME.
-fn configuration(root: &Path, cargo_owned: bool, target: Option<&str>) -> Result<Option<Blob>> {
+fn configuration(root: &Path, cargo_owned: bool) -> Result<Option<String>> {
     let cargo = cargo_home()?;
     for dir in root
         .ancestors()
@@ -95,15 +95,7 @@ fn configuration(root: &Path, cargo_owned: bool, target: Option<&str>) -> Result
         regular(&config) && meta.len() <= 65536,
         "unsupported root Cargo config"
     );
-    let text = fs::read_to_string(config)?;
-    let table = text
-        .parse::<toml::Table>()
-        .map_err(|_| anyhow::anyhow!("unsupported root Cargo config"))?;
-    ensure!(
-        valid_config(&table, target),
-        "unsupported root Cargo config"
-    );
-    Ok(Some(Blob::bytes(text.as_bytes())))
+    Ok(Some(fs::read_to_string(config)?))
 }
 
 // A PATH basename for a trusted preinstalled C driver, never a path, command
@@ -138,37 +130,70 @@ fn unused_build_runner(value: &toml::Value) -> bool {
     })
 }
 
-fn valid_config(table: &toml::Table, target: Option<&str>) -> bool {
+fn cross_config(table: &toml::Table, triple: &str) -> bool {
     table.len() == 1
         && table
             .get("target")
             .and_then(toml::Value::as_table)
             .is_some_and(|targets| {
-                !targets.is_empty()
-                    && targets.iter().all(|(selector, options)| {
-                        if let Some(triple) = target {
-                            return selector == triple
-                                && options.as_table().is_some_and(|t| {
-                                    !t.is_empty()
-                                        && t.iter().all(|(key, value)| match key.as_str() {
-                                            "linker" => value.as_str().is_some_and(linker_driver),
-                                            "runner" => unused_build_runner(value),
-                                            _ => false,
-                                        })
-                                });
-                        }
-                        matches!(
-                            selector.as_str(),
-                            r#"cfg(all(target_os = "windows", target_env = "msvc"))"#
-                                | "x86_64-unknown-linux-musl"
-                        ) && options.as_table().is_some_and(|t| {
-                            t.len() == 1
-                                && t.get("rustflags")
-                                    .and_then(toml::Value::as_array)
-                                    .is_some_and(|flags| flags.iter().all(toml::Value::is_str))
+                targets.len() == 1
+                    && targets
+                        .get(triple)
+                        .and_then(toml::Value::as_table)
+                        .is_some_and(|options| {
+                            !options.is_empty()
+                                && options.iter().all(|(key, value)| match key.as_str() {
+                                    "linker" => value.as_str().is_some_and(linker_driver),
+                                    "runner" => unused_build_runner(value),
+                                    _ => false,
+                                })
                         })
-                    })
             })
+}
+
+fn inactive_target_config(
+    table: &toml::Table,
+    host: &str,
+    build_target: &str,
+    builtins: &str,
+) -> bool {
+    let Some(targets) = table.get("target").and_then(toml::Value::as_table) else {
+        return false;
+    };
+    table.len() == 1
+        && !targets.is_empty()
+        && targets.iter().all(|(selector, options)| {
+            let Some(opts) = options.as_table() else {
+                return false;
+            };
+            let strings = |v: &toml::Value| {
+                v.as_array()
+                    .is_some_and(|a| a.iter().all(toml::Value::is_str))
+            };
+            // Preserve the existing narrow cfg rule, not a general cfg evaluator.
+            if selector == r#"cfg(all(target_os = "windows", target_env = "msvc"))"# {
+                return host == HOST
+                    && build_target == HOST
+                    && opts.len() == 1
+                    && opts.get("rustflags").is_some_and(strings);
+            }
+            selector != host
+                && selector != build_target
+                && builtins.lines().any(|t| t == selector)
+                && !opts.is_empty()
+                && opts.iter().all(|(k, v)| match k.as_str() {
+                    "rustflags" => v.is_str() || strings(v),
+                    "runner" => {
+                        v.as_str().is_some_and(|s| !s.trim().is_empty())
+                            || (strings(v)
+                                && v.as_array()
+                                    .and_then(|a| a.first())
+                                    .and_then(toml::Value::as_str)
+                                    .is_some_and(|s| !s.is_empty()))
+                    }
+                    _ => false,
+                })
+        })
 }
 
 fn base_tool(name: &str) -> Command {
@@ -333,7 +358,7 @@ async fn identity(root: &Path) -> Result<String> {
 // closure of script/FFI inputs, decides whether each unit is fresh.
 async fn cargo_owned_id(
     root: &Path,
-    config: Option<Blob>,
+    config: Option<String>,
     flags: &[String],
     package: Option<&str>,
     target: Option<&str>,
@@ -355,7 +380,7 @@ async fn cargo_owned_id(
         );
         Ok::<_, anyhow::Error>(output.stdout)
     };
-    let (cargo, rustc) = tokio::try_join!(tool("cargo"), tool("rustc"))?;
+    let rustc = tool("rustc").await?;
     // Use a direct installation, not PATH wrappers/proxies. Version reports
     // identify releases, not necessarily the bytes of a patched frontend.
     let query = host_tool("rustc")?
@@ -379,19 +404,38 @@ async fn cargo_owned_id(
         ensure!(executable(&exe), "expected direct toolchain executables");
         tools.insert(name, Blob::read(fs::File::open(exe)?)?);
     }
-    if let Some(triple) = target {
+    let config = if config.is_some() || target.is_some() {
         let list = host_tool("rustc")?
             .args(["--print", "target-list"])
             .output()
             .await?;
-        ensure!(
-            list.status.success()
-                && std::str::from_utf8(&list.stdout)?
-                    .lines()
-                    .any(|t| t == triple),
-            "expected a built-in rustc target"
-        );
-    }
+        ensure!(list.status.success(), "rustc target list unavailable");
+        let builtins = std::str::from_utf8(&list.stdout)?;
+        if let Some(triple) = target {
+            ensure!(
+                builtins.lines().any(|t| t == triple),
+                "expected a built-in rustc target"
+            );
+        }
+        if let Some(text) = config {
+            let table = text
+                .parse::<toml::Table>()
+                .map_err(|_| anyhow::anyhow!("unsupported root Cargo config"))?;
+            ensure!(
+                match target {
+                    Some(triple) => cross_config(&table, triple),
+                    None => inactive_target_config(&table, HOST, HOST, builtins),
+                },
+                "unsupported root Cargo config"
+            );
+            Some(Blob::bytes(text.as_bytes()))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let cargo = tool("cargo").await?;
     let lock = root.join("Cargo.lock");
     ensure!(regular(&lock), "cargo-owned requires regular Cargo.lock");
     let out = host_tool("cargo")?
@@ -577,9 +621,9 @@ pub async fn run(args: &[String]) -> Result<bool> {
     private(cache)?;
     let cache = normal_path(cache)?;
     separate(&root, &cache)?;
-    let config = configuration(&root, cargo_owned, triple)?;
+    let config = configuration(&root, cargo_owned)?;
     #[cfg(not(target_os = "linux"))]
-    {
+    if !cargo_owned {
         ensure!(
             cfg!(any(
                 all(target_os = "macos", target_arch = "aarch64"),
@@ -691,9 +735,13 @@ mod selector_tests {
     #[test]
     fn cross_build_config_bounds_selected_driver_and_unused_runner() {
         let triple = "x86_64-pc-windows-gnu";
-        let valid = |selector, options: &str, target| {
+        let valid = |selector, options: &str, target: Option<&str>| {
             let text = format!("[target.{selector}]\n{options}");
-            valid_config(&text.parse().unwrap(), target)
+            let table = text.parse().unwrap();
+            match target {
+                Some(t) => cross_config(&table, t),
+                None => inactive_target_config(&table, HOST, HOST, triple),
+            }
         };
         let driver = "linker='x86_64-w64-mingw32-gcc'";
         assert!(valid(triple, driver, Some(triple)));
@@ -705,7 +753,7 @@ mod selector_tests {
             "linker='gcc'\nrunner=['probe-runner']",
         ] {
             assert!(valid(triple, options, Some(triple)), "{options}");
-            assert!(!valid(triple, options, None));
+            assert_eq!(valid(triple, options, None), !options.contains("linker"));
             assert!(!valid(triple, options, Some("another-unknown-gnu")));
         }
         for options in [

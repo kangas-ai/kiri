@@ -4,10 +4,6 @@ mod checkout;
 use serde_json::json;
 use std::time::Instant;
 
-// The proof runner and all authenticated/SDK operations are Linux-only.
-#[cfg(target_os = "linux")]
-include!("linux.rs");
-
 async fn run(start: Instant) -> anyhow::Result<bool> {
     let argv: Vec<_> = std::env::args().skip(1).collect();
     let args = if argv.first().is_some_and(|s| s == "kiri") {
@@ -82,3 +78,7 @@ async fn main() -> std::process::ExitCode {
         }
     }
 }
+
+// The proof runner and all authenticated/SDK operations are Linux-only.
+#[cfg(target_os = "linux")]
+include!("linux.rs");

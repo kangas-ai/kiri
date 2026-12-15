@@ -18,8 +18,12 @@ pub struct Request {
     pub op: String,
     pub cwd: String,
     pub flags: Vec<String>,
+    #[serde(skip)] // also present in flags when explicit
+    pub target: String,
     pub units: bool,
     pub no_run: bool,
+    #[serde(skip)]
+    pub no_fail_fast: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub nextest: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -50,11 +54,13 @@ impl Request {
             git: None,
             cwd: "/src".into(),
             flags: vec![],
+            target: policy::NATIVE.into(),
             filter: vec![],
             output: None,
             warm: None,
             units: false,
             no_run: false,
+            no_fail_fast: false,
             nextest: false,
             control: false,
         };
@@ -88,6 +94,9 @@ impl Request {
                     safe(&subdir)?;
                     out.cwd = format!("/src/{subdir}");
                 }
+                "--no-fail-fast" if out.op == "test" && !out.no_fail_fast => {
+                    out.no_fail_fast = true
+                }
                 "--no-run" if out.op == "test" && !out.no_run => out.no_run = true,
                 "--" if out.op == "test" && !out.no_run => {
                     out.filter = it.collect();
@@ -111,10 +120,8 @@ impl Request {
                         "invalid argument"
                     );
                     if arg == "--target" {
-                        ensure!(
-                            value == "aarch64-unknown-linux-gnu",
-                            "cross-target not qualified"
-                        );
+                        ensure!(value == policy::NATIVE, "cross-target not qualified");
+                        out.target.clone_from(&value);
                     }
                     out.flags.extend([arg, value]);
                 }
@@ -176,6 +183,14 @@ pub struct Launch {
     pub env: BTreeMap<String, String>,
 }
 
+// bwrap uses exit 1 for setup failures. Only translate a verdict *inside*
+// the admitted sandbox. Leave shell exec failures and signal-like statuses fatal.
+const RUN_HARNESS: &str = r#""$@" && exit 0
+status=$?
+[ "$status" -lt 126 ] && exit 101
+exit "$status"
+"#;
+
 impl Launch {
     pub fn validate(&self) -> Result<()> {
         let exe = self.args.first().context("missing executable")?;
@@ -191,15 +206,24 @@ impl Launch {
         );
         Ok(())
     }
-    pub async fn run(&self, policy: &Policy, work: &Path, filter: &[String]) -> Result<bool> {
+    pub async fn run(&self, policy: &Policy, work: &Path, request: &Request) -> Result<bool> {
         self.validate()?;
-        let mut command = sandbox(policy, work, &self.cwd, false, &self.env)?;
-        Ok(command
+        let mut command = policy::test_sandbox(policy, work, &self.cwd, &self.env)?;
+        if request.no_fail_fast {
+            command.args(["/bin/sh", "-c", RUN_HARNESS, "kiri-harness"]);
+        }
+        let status = command
             .args(&self.args)
-            .args(filter)
+            .args(&request.filter)
             .status()
-            .await?
-            .success())
+            .await?;
+        if request.no_fail_fast {
+            ensure!(
+                matches!(status.code(), Some(0 | 101)),
+                "harness launch interrupted or refused: {status}"
+            );
+        }
+        Ok(status.success())
     }
 }
 
@@ -217,10 +241,44 @@ pub fn allowed(key: &str) -> bool {
 
 const WATCH: &str = r#"#!/bin/sh
 set -eu
+first=0
+if [ "${1:-}" = __kiri_locked_first ]; then first=1; shift; fi
 kind=probe
 for arg in "$@"; do
  case "$arg" in --emit|--emit=*) kind=compile;; esac
 done
+# Only the first compile can see a demonstrably empty dependency directory.
+# Block competitors until its outputs are complete, not for the rest of Cargo.
+if [ "$kind" = compile ] && [ -d /pilot/leaves ] && [ -x /usr/bin/flock ] && [ ! -f /tmp/trace/first-done ]; then
+ if [ "$first" = 0 ]; then exec /usr/bin/flock --close /tmp/trace/first-lock /pilot/watch __kiri_locked_first "$@"; fi
+ trap ': > /tmp/trace/first-done' EXIT
+else
+ first=0
+fi
+# Only the coordinator can create these markers in the read-only pilot mount.
+leaf=/pilot/leaves${CARGO_MANIFEST_DIR:-/none}
+if [ "$first" = 1 ] && [ -S "$leaf/socket" ] && [ -x /usr/bin/python3 ] && [ -x /usr/bin/sort ] && [ -x /usr/bin/sha256sum ] && [ -z "${OUT_DIR+x}" ]; then
+ case " $* " in *' --crate-type lib '*)
+  entry=$(/usr/bin/mktemp -d /tmp/trace/leaf.XXXXXXXX)
+  printf '%s\0' "$PWD" "$@" > "$entry/argv"
+  /usr/bin/env -0 > "$entry/env"
+  LC_ALL=C /usr/bin/sort -z "$entry/env" > "$entry/sorted"
+  sig=$(/usr/bin/sha256sum < "$entry/argv"); envsig=$(/usr/bin/sha256sum < "$entry/sorted")
+  printf '%s\n%s\n' "$sig" "$envsig" > "$entry/signature"
+  rc=0; replay=0
+  if /usr/bin/python3 -I /pilot/leaf "$leaf/socket" "$entry"; then
+   replay=1; printf 'restored\n' >> /tmp/trace/rustc
+  else
+   status=$?; case "$status" in 3) :;; 4) replay=2;; *) exit "$status";; esac
+   printf 'compile\n' >> /tmp/trace/rustc
+   "$@" > "$entry/stdout" 2> "$entry/stderr" || rc=$?
+  fi
+  /usr/bin/cat "$entry/stdout"; /usr/bin/cat "$entry/stderr" >&2
+  if [ "$rc" = 0 ] && [ "$replay" = 0 ]; then printf '%s\n' "${entry##*/}" >> /tmp/trace/leaves; fi
+  exit "$rc";;
+ esac
+fi
+if [ "$first" = 1 ]; then : > /tmp/trace/first-done; fi
 printf '%s\n' "$kind" >> /tmp/trace/rustc
 if [ "$kind" = compile ] && [ "${KIRI_CAPTURE:-}" = 1 ]; then
  entry=$(/usr/bin/mktemp -d /tmp/trace/unit.XXXXXXXX)
@@ -246,7 +304,12 @@ exec /usr/bin/date "$@"
 "#;
 
 pub fn scripts(work: &Path) -> Result<()> {
-    for (name, code) in [("watch", WATCH), ("record", RUNNER), ("date", DATE)] {
+    for (name, code) in [
+        ("watch", WATCH),
+        ("record", RUNNER),
+        ("date", DATE),
+        ("leaf", crate::leaves::CLIENT),
+    ] {
         policy::install(work, name, code)?;
     }
     Ok(())
@@ -342,6 +405,8 @@ pub struct Built {
     pub launch: Vec<Launch>,
     pub diagnostics: Vec<String>,
     pub compiles: usize,
+    pub leaf_hits: usize,
+    pub leaf_graph_rejected: bool,
     pub control_failed: bool,
     pub cargo_boundary: bool,
     pub vendor_manifests: BTreeSet<String>,
@@ -387,6 +452,9 @@ pub async fn compile(p: &Policy, work: &Path, request: &Request) -> Result<Built
             "--config",
             "source.pilot-vendor.directory=\"/opt/vendor\"",
         ]);
+    if request.control && request.no_fail_fast {
+        command.arg("--no-fail-fast");
+    }
     if request.no_run {
         command.arg("--no-run");
     }
@@ -429,6 +497,17 @@ pub async fn compile(p: &Policy, work: &Path, request: &Request) -> Result<Built
             }
             Some("build-script-executed") => built.cargo_boundary = true,
             Some("compiler-artifact") => {
+                // Only learn parent leaf records from a graph without executable
+                // build-time code or custom output types (including dependencies).
+                if !msg["target"]["kind"]
+                    .as_array()
+                    .is_some_and(|k| k.len() == 1 && matches!(k[0].as_str(), Some("lib" | "rlib")))
+                    || !msg["target"]["crate_types"].as_array().is_some_and(|k| {
+                        k.len() == 1 && matches!(k[0].as_str(), Some("lib" | "rlib"))
+                    })
+                {
+                    built.leaf_graph_rejected = true;
+                }
                 // Inspect dependencies too, before filtering workspace artifacts.
                 // Never learn individual actions from a dynamic Cargo graph.
                 if request.units {
@@ -544,11 +623,12 @@ pub async fn compile(p: &Policy, work: &Path, request: &Request) -> Result<Built
         match event {
             "compile" => built.compiles += 1,
             "probe" => built.probes += 1,
+            "restored" => built.leaf_hits += 1,
             _ => bail!("invalid rustc trace"),
         }
     }
     ensure!(
-        built.cargo_units > 0 && built.compiles > 0,
+        built.cargo_units > 0 && built.compiles + built.leaf_hits > 0,
         "no compiler evidence"
     );
     if request.op == "build" {
@@ -614,6 +694,18 @@ mod tests {
         assert!(allowed("CARGO_BIN_EXE_example"));
         Ok(())
     }
+    #[test]
+    fn no_fail_fast_is_not_a_compile_flag_or_harness_argument() -> Result<()> {
+        let req = parse("test --no-fail-fast --tests -- --exact foo")?;
+        let base = parse("test --tests -- --exact foo")?;
+        assert!(req.no_fail_fast && !base.no_fail_fast);
+        assert_eq!(req.filter, base.filter);
+        assert_eq!(Blob::of(&req)?, Blob::of(&base)?);
+        assert!(!parse("test --tests -- --no-fail-fast")?.no_fail_fast);
+        assert!(parse("check --no-fail-fast").is_err());
+        Ok(())
+    }
+
     #[test]
     fn no_run_requires_a_fresh_export_and_a_separate_recipe() -> Result<()> {
         let build = parse("test --tests --no-run --kiri-out /one")?;

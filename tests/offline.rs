@@ -106,6 +106,109 @@ fn run(root: &Path, case: &str, role: &str, expected: &str, listing: bool) -> Re
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "requires isolated Linux ARM64 runner with the verified pilot SDK mounted"]
+fn no_fail_fast_is_a_fresh_harness_policy() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir_in("/var/tmp")?;
+    let src = tmp.path().join("source");
+    let store = tmp.path().join("store");
+    fs::create_dir(&store)?;
+    for dir in [tmp.path(), &store] {
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    }
+    fixture::fixture(&src, "fail")?;
+    fs::create_dir(src.join("app/tests"))?;
+    fs::write(src.join("app/tests/second.rs"), "#[test] fn second() {}")?;
+
+    let run = |role: &str, extra: Option<&str>| -> Result<_> {
+        Ok(Command::new(env!("CARGO_BIN_EXE_cargo-kiri"))
+            .current_dir("/")
+            .env_clear()
+            .env("KIRI_PROOF_SOURCE", &src)
+            .env("KIRI_PROOF_ROLE", role)
+            .env("KIRI_PROOF_CACHE", &store)
+            .env("KIRI_PROOF_SDK", std::env::var("KIRI_PROOF_SDK")?)
+            .args(["test", "-p", "app", "--tests"])
+            .args(extra)
+            .output()?)
+    };
+    let no_fast = Some("--no-fail-fast");
+    let refused = |role: &str| -> Result<()> {
+        let output = run(role, no_fast)?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stats: Value = serde_json::from_str(
+            stderr
+                .lines()
+                .rev()
+                .find_map(|s| s.strip_prefix("KIRI "))
+                .context("missing metrics")?,
+        )?;
+        ensure!(
+            !output.status.success() && stats["outcome"] == "failed",
+            "{stderr}"
+        );
+        ensure!(!String::from_utf8_lossy(&output.stdout).contains("test second ..."));
+        Ok(())
+    };
+    refused("reader")?; // A miss still refuses admission.
+    let mut manifest = None;
+    for (role, extra, launches) in [
+        ("writer", None, 1),
+        ("reader", no_fast, 2),
+        ("reader", None, 1),
+    ] {
+        let output = run(role, extra)?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stats: Value = serde_json::from_str(
+            stderr
+                .lines()
+                .rev()
+                .find_map(|s| s.strip_prefix("KIRI "))
+                .context("missing metrics")?,
+        )?;
+        ensure!(
+            output.status.code() == Some(101) && stats["passed"] == false,
+            "{stderr}"
+        );
+        ensure!(
+            stats["launched"] == launches && stats["harnesses"] == 2,
+            "{stats}"
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        ensure!(stdout.contains("test sum ... FAILED"), "{stdout}");
+        ensure!(
+            stdout.contains("test second ... ok") == extra.is_some(),
+            "{stdout}"
+        );
+        manifest = Some(
+            store.join(
+                stats["manifest"]["hash"]
+                    .as_str()
+                    .context("missing manifest")?,
+            ),
+        );
+        if role == "reader" {
+            ensure!(
+                stats["outcome"] == "hit" && stats["compiles"] == 0,
+                "{stats}"
+            );
+        }
+    }
+    fs::remove_file(manifest.context("no published record")?)?;
+    refused("reader")?; // A bad AC reference is not a harness verdict.
+    fs::write(src.join("app/src/lib.rs"), "compile_error!(\"stop\");")?;
+    refused("writer")?;
+    fs::write(
+        src.join("app/src/lib.rs"),
+        "#[test] fn interrupted() { std::process::abort() }",
+    )?;
+    refused("writer")?; // A signalled harness must not admit the next harness.
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires isolated Linux ARM64 runner with the verified pilot SDK mounted"]
 fn no_run_exports_test_programs_on_publish_and_hit() -> Result<()> {
     use sha2::{Digest, Sha256};
     use std::{collections::BTreeSet, os::unix::fs::PermissionsExt, path::Component};
@@ -252,6 +355,73 @@ fn no_run_exports_test_programs_on_publish_and_hit() -> Result<()> {
         "{miss}"
     );
     ensure!(!dest.try_exists()?, "reader installed a failed build");
+    Ok(())
+}
+
+// Each arm snapshots the same configured checkout into fresh private scratch.
+#[test]
+#[ignore = "requires isolated Linux ARM64 runner with the verified pilot SDK mounted"]
+fn configured_source_is_preserved_and_bound() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir_in("/var/tmp")?;
+    let src = tmp.path().join("source");
+    let store = tmp.path().join("store");
+    fs::create_dir(&store)?;
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o700))?;
+    fixture::fixture(&src, "base")?;
+    fs::create_dir(src.join(".cargo"))?;
+    let path = src.join(".cargo/config.toml");
+    let text = "[target.'cfg(all(target_os = \"windows\", target_env = \"msvc\"))']\nrustflags=['--invalid']\n[target.x86_64-unknown-linux-musl]\nrustflags=['--invalid']\n";
+    fs::write(&path, text)?;
+    // The clean arm and the replayed harness must actually see the reviewed
+    // file at its original path; hashing it and then omitting it is not parity.
+    fs::write(src.join("app/src/lib.rs"), format!("#[test] fn sum() {{ assert_eq!(std::fs::read_to_string(\"/src/.cargo/config.toml\").unwrap(), {text:?}); }}"))?;
+    let invoke = |role: &str, control: bool| -> Result<_> {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_cargo-kiri"));
+        cmd.env_clear()
+            .env("KIRI_PROOF_SOURCE", &src)
+            .env("KIRI_PROOF_CACHE", &store)
+            .env("KIRI_PROOF_ROLE", role)
+            .env("KIRI_PROOF_SDK", std::env::var("KIRI_PROOF_SDK")?)
+            .args([
+                "test",
+                "-p",
+                "app",
+                "--lib",
+                "--target",
+                "aarch64-unknown-linux-gnu",
+            ]);
+        if control {
+            cmd.arg("--kiri-control");
+        }
+        let out = cmd.output()?;
+        let log = String::from_utf8(out.stderr)?;
+        let stats: Value = serde_json::from_str(
+            log.lines()
+                .rev()
+                .find_map(|s| s.strip_prefix("KIRI "))
+                .context("missing metrics")?,
+        )?;
+        Ok((out.status.success(), String::from_utf8(out.stdout)?, stats))
+    };
+    for (role, control, expected) in [
+        ("writer", true, "uncached-cargo"),
+        ("writer", false, "published"),
+        ("reader", false, "hit"),
+    ] {
+        let (ok, stdout, stats) = invoke(role, control)?;
+        assert!(ok && stdout.contains("test sum ... ok"), "{stats}");
+        assert_eq!(stats["outcome"], expected);
+        if role == "reader" {
+            assert_eq!(stats["compiles"], 0);
+        }
+    }
+    fs::write(&path, format!("{text}# byte change\n"))?;
+    let (ok, _, stats) = invoke("reader", false)?;
+    assert!(!ok && stats["outcome"] == "failed");
+    fs::write(path, "[target.aarch64-unknown-linux-gnu]\nrustflags=[]\n")?;
+    let (ok, stdout, stats) = invoke("writer", false)?;
+    assert!(!ok && !stdout.contains("test sum") && stats["outcome"] == "failed");
     Ok(())
 }
 
@@ -615,6 +785,144 @@ fn locked_vendor_and_dynamic_boundaries() -> Result<()> {
         );
         trial(root, missing, "writer", "failed")?;
         trial(root, base, "reader", "hit")?;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires isolated Linux ARM64 runner with the verified pilot SDK mounted"]
+fn ordinary_workspace_build_reuses_parent_leaves() -> Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    let tmp = tempfile::tempdir_in("/var/tmp")?;
+    let root = tmp.path();
+    let src = root.join("source");
+    fixture::fixture(&src, "base")?;
+    // Force a single first producer without changing Cargo's job count. The
+    // right library is required by left; it does not have a libtest target.
+    let right = src.join("right/Cargo.toml");
+    fs::write(
+        &right,
+        fs::read_to_string(&right)? + "\n[lib]\ntest=false\n",
+    )?;
+    let left = src.join("left/Cargo.toml");
+    fs::write(
+        &left,
+        fs::read_to_string(&left)? + "right={path='../right'}\n",
+    )?;
+    let lock = src.join("Cargo.lock");
+    fs::write(
+        &lock,
+        fs::read_to_string(&lock)?.replace(
+            "name = \"left\"\nversion = \"0.1.0\"",
+            "name = \"left\"\nversion = \"0.1.0\"\ndependencies = [\"right\"]",
+        ),
+    )?;
+    let manifest = src.join("Cargo.toml");
+    fs::write(
+        &manifest,
+        fs::read_to_string(&manifest)? + "\n[profile.smol]\ninherits='dev'\ncodegen-units=1\n",
+    )?;
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(root.join("store"))?;
+    let build = |name: &str, control: bool| -> Result<(Value, Value)> {
+        let dest = root.join(name);
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_cargo-kiri"));
+        cmd.env_clear()
+            .env("KIRI_PROOF_SOURCE", &src)
+            .env("KIRI_PROOF_CACHE", root.join("store"))
+            .env("KIRI_PROOF_ROLE", "writer")
+            .env("KIRI_PROOF_SDK", std::env::var("KIRI_PROOF_SDK")?)
+            .args([
+                "build",
+                "--workspace",
+                "--tests",
+                "--profile",
+                "smol",
+                "--kiri-out",
+            ])
+            .arg(&dest);
+        if control {
+            cmd.arg("--kiri-control");
+        }
+        let output = cmd.output()?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        ensure!(output.status.success(), "{stderr}");
+        let stats = serde_json::from_str(
+            stderr
+                .lines()
+                .rev()
+                .find_map(|s| s.strip_prefix("KIRI "))
+                .context("metrics")?,
+        )?;
+        let doc = serde_json::from_slice(&fs::read(dest.join("inventory.json"))?)?;
+        Ok((stats, doc))
+    };
+    build("parent", false)?;
+    let app = src.join("app/src/lib.rs");
+    fs::write(
+        &app,
+        "// edited app\n".to_owned() + &fs::read_to_string(&app)?,
+    )?;
+    #[path = "common/libtest.rs"]
+    mod libtest;
+    for (name, hits, verdict) in [("comment", 1, "ok"), ("leaf", 0, "FAILED")] {
+        if name == "leaf" {
+            fs::write(src.join("right/src/lib.rs"), fixture::left_source(6))?;
+        }
+        let control_name = format!("oracle-{name}");
+        let (fresh, oracle) = build(&control_name, true)?;
+        let (edited, doc) = build(name, false)?;
+        for field in ["build_targets", "diagnostics", "executable", "inventory"] {
+            assert_eq!(doc["meta"][field], oracle["meta"][field]);
+        }
+        let payloads = |d: &Value| {
+            let mut rows = d["manifest"]["outputs"].as_object().unwrap().clone();
+            // Inventory includes statistics for deliberately unexported Cargo files.
+            rows.remove("kiri.inventory");
+            rows
+        };
+        assert_eq!(payloads(&doc), payloads(&oracle));
+        assert_eq!(edited["outcome"], "published");
+        assert_eq!(edited["leaf_hits"], hits);
+        assert_eq!(
+            edited["compiles"].as_u64().unwrap() + hits,
+            fresh["compiles"].as_u64().unwrap()
+        );
+        println!("{name}: fresh={fresh} parent-seeded={edited}");
+        for (export, d) in [(name, &doc), (control_name.as_str(), &oracle)] {
+            let mut executed = 0;
+            let mut programs = 0;
+            for row in d["meta"]["build_targets"].as_array().context("targets")? {
+                if row["profile"]["test"] != true {
+                    continue;
+                }
+                let exe = row["exe"]
+                    .as_str()
+                    .context("test executable")?
+                    .strip_prefix("/target/")
+                    .context("workspace executable")?;
+                let output = Command::new(root.join(export).join("target").join(exe))
+                    .env_clear()
+                    .current_dir(&src)
+                    .args(["--test-threads", "1"])
+                    .output()?;
+                let stdout = std::str::from_utf8(&output.stdout)?;
+                let rows = libtest::verdicts(stdout)?;
+                if row["name"] == "app" {
+                    assert_eq!(rows, [("sum", verdict)]);
+                    assert_eq!(
+                        output.status.code(),
+                        Some(if verdict == "ok" { 0 } else { 101 })
+                    );
+                    executed += rows.len();
+                } else {
+                    assert!(rows.is_empty() && output.status.success());
+                }
+                programs += 1;
+            }
+            assert_eq!((programs, executed), (2, 1));
+        }
     }
     Ok(())
 }

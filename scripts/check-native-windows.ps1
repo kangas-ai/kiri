@@ -5,13 +5,13 @@ $PSNativeCommandUseErrorActionPreference = $true
 $repo = (Resolve-Path "$PSScriptRoot/..").Path
 $bin = $env:KIRI_TOOL_BIN
 if ($Consumer) {
+    Write-Host 'Standard-user probe started.'
     $bin = "$PSScriptRoot\toolchain\bin"
     $env:USERPROFILE = [Environment]::GetFolderPath('UserProfile')
     $env:LOCALAPPDATA = [Environment]::GetFolderPath('LocalApplicationData')
     $env:APPDATA = [Environment]::GetFolderPath('ApplicationData')
     $env:TEMP = $env:TMP = "$env:LOCALAPPDATA\Temp"
     [IO.Directory]::CreateDirectory($env:TEMP) | Out-Null
-    Start-Transcript -Path "$env:USERPROFILE\probe.log"
 }
 $cargo = Join-Path $bin cargo.exe
 if ((& "$bin/rustc.exe" -Vv) -notcontains 'host: x86_64-pc-windows-msvc') { throw 'not native x64 MSVC' }
@@ -63,11 +63,15 @@ try {
             Copy-Item $PSCommandPath "$stage\probe.ps1"
             $cred = [pscredential]::new("$env:COMPUTERNAME\$name", $secret)
             $pwsh = (Get-Process -Id $PID).Path
-            $p = Start-Process $pwsh -WorkingDirectory $stage -ArgumentList @('-NoProfile','-NonInteractive','-File',"$stage\probe.ps1",'-Consumer') -Credential $cred -LoadUserProfile -Wait -PassThru
-            $profileKey = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$($user.SID)"
-            $profileDir = (Get-ItemProperty $profileKey).ProfileImagePath
-            Get-Content -LiteralPath "$profileDir\probe.log"
+            # Capture from process startup, not from inside the child's profile.
+            # Parent owns the logs. Don't pass job environment or log credentials.
+            $stdout = "$base\child.stdout"
+            $stderr = "$base\child.stderr"
+            $p = Start-Process $pwsh -WorkingDirectory $stage -ArgumentList @('-NoProfile','-NonInteractive','-File',"$stage\probe.ps1",'-Consumer') -Credential $cred -LoadUserProfile -UseNewEnvironment -RedirectStandardOutput $stdout -RedirectStandardError $stderr -Wait -PassThru
+            Write-Host "Standard-user pwsh exited $($p.ExitCode)"
+            Get-Content -LiteralPath $stdout,$stderr
             if ($p.ExitCode -ne 0) { throw "standard user acceptance failed ($($p.ExitCode))" }
+            if (!(Select-String -LiteralPath $stdout -SimpleMatch 'Native Windows packaged install, real tests, edit and custody controls passed.' -Quiet)) { throw 'standard user did not complete acceptance' }
         } finally {
             Remove-LocalUser -Name $user.Name
             if (Test-Path $stage) { Remove-Item -LiteralPath $stage -Force -Recurse }
@@ -83,10 +87,36 @@ try {
     Set-Location $project
     Put "$project\Cargo.toml" "[package]`nname='winprobe'`nversion='0.1.0'`nedition='2021'`n"
     $test = '#[test] fn runtime_input() { assert_eq!(std::fs::read_to_string("input").unwrap(), "pass"); }'
+    $test += ' #[test] fn no_inherited_linker_search() { assert_ne!(std::env::var("LIB").as_deref(), Ok("KIRI_CALLER_LIB")); }'
     Put "$project\src\lib.rs" $test
     $opts = @('test','--lib','--verbose')
     Put "$project\input" 'pass'
-    Probe $cache $opts 0 @('(?m)^KIRI local cold target=', 'test runtime_input \.\.\. ok')
+
+    # The admin install does not prove that the standard account can discover
+    # the MSVC linker and SDK. Use the same staged Cargo, PATH and fixture,
+    # but a sibling checkout so Cargo.lock and target never prime Kiri's probe.
+    $control = "$base\plain Cargo control"
+    Copy-Item -LiteralPath $project -Destination $control -Recurse
+    Push-Location -LiteralPath $control
+    try {
+        Write-Host 'Standard-user plain Cargo link-and-run control started.'
+        $PSNativeCommandUseErrorActionPreference = $false
+        $output = @(& $cargo @opts --offline 2>&1 | ForEach-Object { "$_" })
+        $status = $LASTEXITCODE
+        $output | ForEach-Object { Write-Host $_ }
+        if ($status -ne 0 -or $output -notcontains 'test runtime_input ... ok') {
+            throw "Standard-user plain Cargo did not link and run runtime_input (exit $status); Kiri not tested."
+        }
+        Write-Host 'Standard-user plain Cargo linked and ran runtime_input; testing Kiri next.'
+    } finally {
+        $PSNativeCommandUseErrorActionPreference = $true
+        Pop-Location
+    }
+
+    $env:LIB = 'KIRI_CALLER_LIB'
+    try {
+        Probe $cache $opts 0 @('(?m)^KIRI local cold target=', 'test runtime_input \.\.\. ok', 'test no_inherited_linker_search \.\.\. ok')
+    } finally { Remove-Item Env:LIB }
     Put "$project\input" 'fail'
     Probe $cache $opts 101 @('(?m)^KIRI local retained target=', '(?m)^\s*Fresh winprobe v', 'test runtime_input \.\.\. FAILED')
     Put "$project\input" 'pass'

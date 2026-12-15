@@ -13,6 +13,7 @@ archives=("$work/pkg/package/"*.crate)
 [[ ${#archives[@]} == 1 ]]
 tar -xf "${archives[0]}" -C "$work/archive"
 (cd "$work" && cargo install --locked --offline --path "$work/archive/$(basename "${archives[0]}" .crate)" --root "$work/install")
+bash scripts/check-macos-member-edit.sh "$work/install/bin"
 cd "$work/crate"
 run() { env -i HOME="$work/home" CARGO_HOME="$work/consumer" PATH="$bin:$work/install/bin:/usr/bin:/bin" "$@"; }
 printf '%s\n' '[package]' 'name="probe"' 'version="0.1.0"' 'edition="2021"' > Cargo.toml
