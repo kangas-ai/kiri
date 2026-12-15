@@ -16,7 +16,8 @@ printf '%s\n' '[package]' 'name = "switchprobe"' 'version = "0.1.0"' 'edition = 
 printf '%s\n' 'fn main() {}' > src/main.rs
 export CARGO_HOME="$lab/home"
 probe() {
-    export PATH="$lab/bin:$1:/usr/bin:/bin"
+    ln -sf "$1/rustc" "$lab/bin/rustc"
+    export PATH="$lab/bin:/usr/bin:/bin"
     cargo -V
     rustc -V
     "$kiri" local "$lab/cache" build --verbose > "$lab/log" 2>&1 || { cat "$lab/log"; exit 1; }
@@ -32,9 +33,9 @@ legacy="$lab/cache/host-v1-${1##*/host-v2-}"
 mv "$1" "$legacy"
 printf '%s\n' legacy > "$legacy/namespace-witness"
 probe "$old" cold Compiling
-[ -d "$1" ] && [ ! -e "$1/namespace-witness" ] || exit 1
-[ -f "$legacy/debug/switchprobe" ] && grep -Fxq legacy "$legacy/namespace-witness" || exit 1
+[ -x "$1/debug/switchprobe" ] && [ ! -e "$1/namespace-witness" ] || exit 1
 probe "$old" retained Fresh
 probe "$new" cold Compiling
 probe "$new" retained Fresh
 probe "$old" retained Fresh
+[ -x "$legacy/debug/switchprobe" ] && grep -Fxq legacy "$legacy/namespace-witness" || exit 1
