@@ -240,10 +240,44 @@ pub fn allowed(key: &str) -> bool {
 
 const WATCH: &str = r#"#!/bin/sh
 set -eu
+first=0
+if [ "${1:-}" = __kiri_locked_first ]; then first=1; shift; fi
 kind=probe
 for arg in "$@"; do
  case "$arg" in --emit|--emit=*) kind=compile;; esac
 done
+# Only the first compile can see a demonstrably empty dependency directory.
+# Block competitors until its outputs are complete, not for the rest of Cargo.
+if [ "$kind" = compile ] && [ -d /pilot/leaves ] && [ -x /usr/bin/flock ] && [ ! -f /tmp/trace/first-done ]; then
+ if [ "$first" = 0 ]; then exec /usr/bin/flock --close /tmp/trace/first-lock /pilot/watch __kiri_locked_first "$@"; fi
+ trap ': > /tmp/trace/first-done' EXIT
+else
+ first=0
+fi
+# Only the coordinator can create these markers in the read-only pilot mount.
+leaf=/pilot/leaves${CARGO_MANIFEST_DIR:-/none}
+if [ "$first" = 1 ] && [ -S "$leaf/socket" ] && [ -x /usr/bin/python3 ] && [ -x /usr/bin/sort ] && [ -x /usr/bin/sha256sum ] && [ -z "${OUT_DIR+x}" ]; then
+ case " $* " in *' --crate-type lib '*)
+  entry=$(/usr/bin/mktemp -d /tmp/trace/leaf.XXXXXXXX)
+  printf '%s\0' "$PWD" "$@" > "$entry/argv"
+  /usr/bin/env -0 > "$entry/env"
+  LC_ALL=C /usr/bin/sort -z "$entry/env" > "$entry/sorted"
+  sig=$(/usr/bin/sha256sum < "$entry/argv"); envsig=$(/usr/bin/sha256sum < "$entry/sorted")
+  printf '%s\n%s\n' "$sig" "$envsig" > "$entry/signature"
+  rc=0; replay=0
+  if /usr/bin/python3 -I /pilot/leaf "$leaf/socket" "$entry"; then
+   replay=1; printf 'restored\n' >> /tmp/trace/rustc
+  else
+   status=$?; case "$status" in 3) :;; 4) replay=2;; *) exit "$status";; esac
+   printf 'compile\n' >> /tmp/trace/rustc
+   "$@" > "$entry/stdout" 2> "$entry/stderr" || rc=$?
+  fi
+  /usr/bin/cat "$entry/stdout"; /usr/bin/cat "$entry/stderr" >&2
+  if [ "$rc" = 0 ] && [ "$replay" = 0 ]; then printf '%s\n' "${entry##*/}" >> /tmp/trace/leaves; fi
+  exit "$rc";;
+ esac
+fi
+if [ "$first" = 1 ]; then : > /tmp/trace/first-done; fi
 printf '%s\n' "$kind" >> /tmp/trace/rustc
 if [ "$kind" = compile ] && [ "${KIRI_CAPTURE:-}" = 1 ]; then
  entry=$(/usr/bin/mktemp -d /tmp/trace/unit.XXXXXXXX)
@@ -269,7 +303,12 @@ exec /usr/bin/date "$@"
 "#;
 
 pub fn scripts(work: &Path) -> Result<()> {
-    for (name, code) in [("watch", WATCH), ("record", RUNNER), ("date", DATE)] {
+    for (name, code) in [
+        ("watch", WATCH),
+        ("record", RUNNER),
+        ("date", DATE),
+        ("leaf", crate::leaves::CLIENT),
+    ] {
         policy::install(work, name, code)?;
     }
     Ok(())
@@ -365,6 +404,8 @@ pub struct Built {
     pub launch: Vec<Launch>,
     pub diagnostics: Vec<String>,
     pub compiles: usize,
+    pub leaf_hits: usize,
+    pub leaf_graph_rejected: bool,
     pub control_failed: bool,
     pub cargo_boundary: bool,
     pub vendor_manifests: BTreeSet<String>,
@@ -455,6 +496,17 @@ pub async fn compile(p: &Policy, work: &Path, request: &Request) -> Result<Built
             }
             Some("build-script-executed") => built.cargo_boundary = true,
             Some("compiler-artifact") => {
+                // Only learn parent leaf records from a graph without executable
+                // build-time code or custom output types (including dependencies).
+                if !msg["target"]["kind"]
+                    .as_array()
+                    .is_some_and(|k| k.len() == 1 && matches!(k[0].as_str(), Some("lib" | "rlib")))
+                    || !msg["target"]["crate_types"].as_array().is_some_and(|k| {
+                        k.len() == 1 && matches!(k[0].as_str(), Some("lib" | "rlib"))
+                    })
+                {
+                    built.leaf_graph_rejected = true;
+                }
                 // Inspect dependencies too, before filtering workspace artifacts.
                 // Never learn individual actions from a dynamic Cargo graph.
                 if request.units {
@@ -570,11 +622,12 @@ pub async fn compile(p: &Policy, work: &Path, request: &Request) -> Result<Built
         match event {
             "compile" => built.compiles += 1,
             "probe" => built.probes += 1,
+            "restored" => built.leaf_hits += 1,
             _ => bail!("invalid rustc trace"),
         }
     }
     ensure!(
-        built.cargo_units > 0 && built.compiles > 0,
+        built.cargo_units > 0 && built.compiles + built.leaf_hits > 0,
         "no compiler evidence"
     );
     if request.op == "build" {
