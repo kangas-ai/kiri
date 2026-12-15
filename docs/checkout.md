@@ -22,6 +22,8 @@ Run the **same request** again with `--verbose`. Read Kiri's target selection fi
 | `local retained` and Cargo `Fresh` | Cargo reused this crate's compiler output. If you requested tests, they still run and can fail. |
 | `local uncached reason=…` | Kiri chose a fresh target for this invocation. See [Reading an uncached reason](#reading-an-uncached-reason). |
 
+On a retained `test --verbose` request, Kiri prints `Reusing the target directory, not a test result.` A test that reads a changed file at runtime can therefore fail even when Cargo reports `Fresh`.
+
 If the build is slow despite `Fresh`, check whether the time is spent **running tests**, not compiling them. For the distinction between an empty target and a warm one in measured workloads, see the [results](results.md).
 
 ## What gets reused
@@ -29,6 +31,16 @@ If the build is slow despite `Fresh`, check whether the time is spent **running 
 * `local cold` creates a private target directory. `local retained` selects an existing directory, **not** a successful action. Cargo still checks its fingerprints and toolchain, decides whether to recompile and executes tests. Look for Cargo's `Fresh` with `--verbose`. There is no serialized success verdict, manifest upload, CAS export or independent reader.
 * The initial partition is for one dependency-free package at the workspace root with ordinary library/binary targets under `src/`. The key hashes the canonical checkout path, Cargo and rustc version reports, current Cargo.toml, Cargo.lock and sorted names and bytes of ordinary Rust sources under `src/`. No Git index, commit, file timestamp, archive or environment dump. New and dirty Rust files count. Cargo can create/update Cargo.lock as in a normal build. A change selects a different target tree, even if its mtime was restored. This trades disk for conservative invalidation; edits don't share intermediate units. Remove unused private targets only when idle.
 * `local uncached` runs the requested offline Cargo operation with a fresh target. Examples include build scripts, proc macros, dependencies, other workspace layouts, non-Rust source assets, links, large files and possible external input markers. The marker filter is conservative, not a Rust parser or proof of hermeticity. Cargo remains authoritative even if a marker isn't recognized. Successful builds retain the reported directory for the user; uncached tests/checks and failed uncached builds discard it. Nothing selects that directory for reuse. Dependencies must already be available offline. Unsupported options, unsafe caches, discovered Cargo config files and compiler overrides are refused rather than retried under different trust settings.
+
+## Reclaim one target or recover from a partial build
+
+For `cargo kiri local` only, the unit to discard is **one complete target directory**, not individual Cargo fingerprints, lock files or compiler outputs. Use this procedure to free space or when you no longer trust the contents of a target after an interruption:
+
+1. Stop jobs that could start another build. Wait for Kiri, Cargo and their children (including compilers, build scripts and tests) to exit. If you cannot establish that the target is idle, leave it alone. A `target=` line identifies a directory; it doesn't show that the writer has finished.
+2. Locate the exact `target=` path from the run's Kiri status line. Check that it is a real directory, not a link, directly inside the dedicated private directory you passed to `local`. Save any final binaries you still need, then delete **only that child directory**. Don't guess from a timestamp, use a wildcard, or delete the parent, checkout or Cargo home: dependencies may be needed offline. If you can't identify the child, use a new empty private directory for recovery and defer cleanup.
+3. Rerun the original command. With unchanged inputs a previously keyed target should now report `cold`, not `retained`; an uncached request gets another fresh directory. Check Cargo's exit status and, for tests, the actual test verdict. `retained` alone never verifies a partially written artifact.
+
+The [checkout test](../tests/checkout.rs) truncates a Cargo-reported library **after** a synthetic build exits, discards just that target, then checks that a cold build produces a nonempty library and the named test passes. This tests recovery by rebuilding, not atomic writes, live eviction or automatic repair after a crash. It does not apply to a configured shared cache.
 
 ## Opt in to Cargo-owned workspace targets
 

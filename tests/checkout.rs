@@ -9,7 +9,7 @@ use std::{
 };
 
 fn invoke(root: &Path, cache: &Path, op: &str, code: i32, role: bool) -> Result<String> {
-    Ok(run(root, cache, op, code, role, &[])?.0)
+    Ok(run(root, cache, op, code, role, &["--verbose"])?.0)
 }
 
 fn run(
@@ -25,7 +25,7 @@ fn run(
         .env_clear()
         .args(["kiri", "local"])
         .arg(cache)
-        .args([op, "--verbose"])
+        .arg(op)
         .args(flags)
         .env("KIRI_SENTINEL", "not-for-the-compiler");
     for key in ["PATH", "HOME", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN"] {
@@ -47,8 +47,8 @@ fn run(
 }
 
 // Only filenames in this build's library event count, never a cache-wide glob.
-fn verify_rlib(report: &str, source: &Path, target: &Path) -> Result<()> {
-    let mut found = false;
+fn verify_rlib(report: &str, source: &Path, target: &Path) -> Result<std::path::PathBuf> {
+    let mut found = None;
     for line in report.lines() {
         let msg: serde_json::Value = serde_json::from_str(line)?;
         if msg["reason"] != "compiler-artifact"
@@ -70,12 +70,11 @@ fn verify_rlib(report: &str, source: &Path, target: &Path) -> Result<()> {
                 );
                 let meta = path.metadata()?;
                 ensure!(meta.is_file() && meta.len() > 0, "not a library: {path:?}");
-                found = true;
+                found = Some(path.to_owned());
             }
         }
     }
-    ensure!(found, "Cargo did not report an rlib for {source:?}");
-    Ok(())
+    found.ok_or_else(|| anyhow::anyhow!("Cargo did not report an rlib for {source:?}"))
 }
 
 #[test]
@@ -152,7 +151,20 @@ fn checkout_dirty_retained_and_fallback() -> Result<()> {
         "{warm}"
     );
     fs::write(root.join("fail-now"), "")?;
-    ensure!(test(101)?.contains("local retained"));
+    let note = "Reusing the target directory, not a test result.";
+    let (quiet, harness) = run(&root, &cache, "test", 101, false, &[])?;
+    ensure!(
+        quiet.contains("local retained") && !quiet.contains(note),
+        "{quiet}"
+    );
+    ensure!(harness.contains("test check ... FAILED"), "{harness}");
+    let (runtime, harness) = run(&root, &cache, "test", 101, false, &["--verbose"])?;
+    ensure!(
+        runtime.contains("local retained") && runtime.contains("Fresh diskprobe"),
+        "{runtime}"
+    );
+    ensure!(runtime.contains(note) && harness.contains("test check ... FAILED"));
+    ensure!(!cold.contains(note));
     fs::remove_file(root.join("fail-now"))?;
     let old = leaf.metadata()?.modified()?;
     fs::write(&leaf, original.replace('1', "2"))?;
@@ -163,7 +175,14 @@ fn checkout_dirty_retained_and_fallback() -> Result<()> {
     fs::remove_file(&leaf)?;
     test(101)?;
     fs::write(&leaf, original)?;
-    let (build, report) = run(&root, &cache, "build", 0, false, &["--message-format=json"])?;
+    let (build, report) = run(
+        &root,
+        &cache,
+        "build",
+        0,
+        false,
+        &["--verbose", "--message-format=json"],
+    )?;
     // The upstream runner uses --nocapture. Preserve both sides of the layout
     // diagnosis even on success, before the fixture's temporary cache is removed.
     eprintln!(
@@ -176,7 +195,27 @@ fn checkout_dirty_retained_and_fallback() -> Result<()> {
             .any(|l| l == format!("KIRI local retained target={target:?}")),
         "build did not retain the initial target"
     );
-    verify_rlib(&report, &root.join("src/lib.rs"), &target)?;
+    ensure!(!build.contains(note));
+    let source = root.join("src/lib.rs");
+    let artifact = verify_rlib(&report, &source, &target)?;
+    // Model an incomplete output, not a live crash. All fixture processes have exited.
+    fs::File::create(&artifact)?;
+    ensure!(artifact.metadata()?.len() == 0);
+    // Reclaim just the reported target; neither the private parent nor other keys.
+    fs::remove_dir_all(&target)?;
+    let (rebuilt, report) = run(&root, &cache, "build", 0, false, &["--message-format=json"])?;
+    ensure!(
+        rebuilt
+            .lines()
+            .any(|l| l == format!("KIRI local cold target={target:?}")),
+        "{rebuilt}"
+    );
+    verify_rlib(&report, &source, &target)?;
+    let (_, verdict) = run(&root, &cache, "test", 0, false, &[])?;
+    ensure!(
+        verdict.lines().any(|l| l == "test check ... ok"),
+        "{verdict}"
+    );
     let check_reason = |code, reason: &str| -> Result<String> {
         let log = invoke(&root, &cache, "check", code, false)?;
         let prefix = format!("KIRI local uncached reason={reason} target=");
