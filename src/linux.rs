@@ -2,6 +2,7 @@ mod cargo;
 #[cfg(feature = "offline-proof")]
 mod disk;
 mod explain;
+mod leaves;
 mod local;
 #[cfg(all(test, feature = "offline-proof", target_os = "linux"))]
 mod local_hot_tests;
@@ -364,7 +365,7 @@ async fn linux_run(start: Instant, argv: &[String], args: &[String]) -> Result<b
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in("/var/tmp")?;
     let work = tmp.path();
-    let source = policy::snapshot(&policy, work)?;
+    let source = policy::snapshot(&policy, work, &req).await?;
     req.git = vendor::load(work, &req.cwd, Path::new(policy::SDK), req.units)?;
     cargo::scripts(work)?;
     let driver = Blob::read(File::open(std::env::current_exe()?)?)?;
@@ -446,6 +447,7 @@ async fn linux_run(start: Instant, argv: &[String], args: &[String]) -> Result<b
     let manifest_file = work.join("metadata");
     let objects = work.join("objects");
     fs::create_dir(&objects)?;
+    let mut leaf_hits = 0;
     let mut unit_reads = 0;
     let mut unit_bytes = 0;
     let mut materialize_io = local::Io::default();
@@ -508,9 +510,30 @@ async fn linux_run(start: Instant, argv: &[String], args: &[String]) -> Result<b
                 &driver,
             ))?;
             units::build(&remote, &policy, work, &req, &source, &unit_platform).await?
+        } else if leaves::enabled(&policy, &req) {
+            let realm = Blob::of(&(
+                "kiri/ordinary-leaf/1",
+                &policy.scope,
+                &policy.sdk_sha256,
+                policy.commit_env.as_ref().map(|k| (k, &policy.commit)),
+                policy.epoch,
+                policy.jobs,
+                &kernel,
+                &bwrap,
+                &driver,
+                &req,
+            ))?;
+            leaves::build(&remote, &policy, work, &req, &realm, &source).await?
         } else {
+            if req.op == "build" && req.flags == ["--workspace", "--tests", "--profile", "smol"] {
+                eprintln!(
+                    "KIRI_LEAVES {}",
+                    json!({"outcome":"whole-cargo", "git":req.git.is_some(), "generated_dirs":!policy.generated_dirs.is_empty(), "subdir":req.cwd != "/src", "restored":0})
+                );
+            }
             cargo::compile(&policy, work, &req).await?
         };
+        leaf_hits = built.leaf_hits;
         unit_reads = built.unit_reads;
         unit_bytes = built.unit_bytes;
         let compiles = built.compiles;
@@ -598,7 +621,7 @@ async fn linux_run(start: Instant, argv: &[String], args: &[String]) -> Result<b
         "total_ms":start.elapsed().as_millis(), "payload_bytes":requested,
         "requested_bytes":if hit.is_some() && warm_io.is_none() { requested } else { 0 }, "manifest_bytes":record.size,
         "retain_receipt":receipt, "warm_io":warm_io,
-        "unit_reads":unit_reads,"unit_bytes":unit_bytes, "omitted_logical_bytes":doc.meta.omitted_bytes,
+        "leaf_hits":leaf_hits,"unit_reads":unit_reads,"unit_bytes":unit_bytes, "omitted_logical_bytes":doc.meta.omitted_bytes,
         "materialize_io":materialize_io, "export_io":export_io, "storage":remote.stats()})
     );
     Ok(success)

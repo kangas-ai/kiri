@@ -84,6 +84,73 @@ async fn silent_stream_expires_without_inventing_an_operation() {
     assert!(name.is_none());
 }
 
+// Keep the trailer pending independently of the terminal Operation. Dropping the
+// observer is a local cancellation, not a request to cancel work on a worker.
+#[tokio::test]
+async fn graph_terminal_requires_clean_eof_and_cancellation_drops_the_observer() {
+    use tokio::sync::mpsc;
+    use tokio_stream::wrappers::ReceiverStream;
+
+    struct Gated {
+        rx: Option<mpsc::Receiver<Event>>,
+        calls: Vec<Call>,
+    }
+    impl Streams for Gated {
+        type Updates = ReceiverStream<Event>;
+        async fn open(&mut self, call: Call) -> Result<Self::Updates> {
+            self.calls.push(call);
+            Ok(ReceiverStream::new(self.rx.take().expect("unexpected RPC")))
+        }
+    }
+
+    enum End {
+        Clean,
+        CancelClient,
+        CancelRpc,
+    }
+    let action = Blob::bytes(b"action");
+    let pin = Blob::bytes(b"obj");
+    let spec = Spec {
+        path: OUTPUT,
+        pin: &pin,
+        skip: true,
+        graph: true,
+    };
+    for end in [End::Clean, End::CancelClient, End::CancelRpc] {
+        let (tx, rx) = mpsc::channel(1);
+        let mut service = Gated {
+            rx: Some(rx),
+            calls: vec![],
+        };
+        tx.try_send(Ok(done())).unwrap();
+        let mut observer = Box::pin(drive(&mut service, "trial/graph", &action, spec));
+        assert!(futures_util::poll!(&mut observer).is_pending());
+        assert_eq!(tx.capacity(), 1, "terminal result not consumed");
+        match end {
+            End::Clean => {
+                drop(tx);
+                let completion = observer.await.unwrap();
+                assert_eq!(completion.output, pin);
+                assert_eq!(completion.waits, 0);
+                assert!(!completion.cached);
+            }
+            End::CancelClient => {
+                drop(observer);
+                assert!(tx.is_closed());
+            }
+            End::CancelRpc => {
+                tx.try_send(Err(Status::cancelled("cancelled trailer")))
+                    .unwrap();
+                drop(tx);
+                assert!(observer.await.is_err());
+            }
+        }
+        assert!(matches!(service.calls.as_slice(), [Call::Execute(req)]
+            if req.instance_name == "trial/graph" && req.skip_cache_lookup
+                && req.action_digest == Some((&action).into())));
+    }
+}
+
 #[tokio::test]
 async fn interruption_reconnects_with_wait_not_execute() {
     let (result, calls) = script(vec![

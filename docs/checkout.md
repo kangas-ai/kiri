@@ -52,14 +52,14 @@ cargo test --locked --offline --test checkout -- --ignored --nocapture
 
 Require one passing test. It exercises independent CLI invocations, actual Cargo freshness, fresh test failure despite unchanged sources, a same-mtime edit, deletion, uncached build-script failure, environment filtering, role refusal and cache ownership boundary checks. It is not a benchmark.
 
-On the pinned native GNU ARM64 gate, also run both oracles with the direct toolchain on PATH:
+On the pinned native GNU ARM64 gate, also run all three oracles with the direct toolchain on PATH:
 
 ```sh
 export PATH="$(rustc --print sysroot)/bin:$PATH"
 cargo test --locked --offline --test checkout_oracle -- --ignored --nocapture
 ```
 
-Require two passing tests, not a filtered or skipped result. One protects the default input and same-mtime controls; the other compares the opt-in workspace against a new plain Cargo target, checks an inactive runner leaves no witness and shows that moving the same runner to the host table makes Kiri refuse it while plain Cargo executes it.
+Require three passing tests, not a filtered or skipped result. The input oracle protects the default input and same-mtime controls. The workspace oracle compares the opt-in workspace against a new plain Cargo target, checks an inactive runner leaves no witness and shows that moving the same runner to the host table makes Kiri refuse it while plain Cargo executes it. The native archive oracle edits only a C source and then restores it. Its linked test must pass, fail and pass again on the retained Cargo-owned target and on an empty plain Cargo target for each phase.
 
 ### BLAKE3 Linux acceptance (not a shared-cache test)
 

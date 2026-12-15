@@ -1,4 +1,8 @@
 //! Trusted, dedicated Linux runner boundary. No secrets cross into the SDK.
+mod export;
+#[cfg(all(test, target_os = "linux"))]
+mod tests;
+
 use crate::Remote;
 use anyhow::{ensure, Context, Result};
 use cargo_kiri::{safe, Blob};
@@ -13,6 +17,7 @@ use std::{
 };
 use tokio::process::Command;
 
+#[cfg(not(feature = "offline-proof"))]
 const ROOT: &str = "/etc/gl-hermetic/kiri";
 pub(crate) const SDK: &str = "/opt/gl-hermetic/sdk";
 
@@ -234,7 +239,84 @@ pub fn stamp(path: &Path, mode: u32, epoch: u64) -> Result<()> {
 
 pub type Inventory = BTreeMap<String, (u32, Blob)>;
 
-pub fn snapshot(p: &Policy, work: &Path) -> Result<Inventory> {
+pub(crate) const NATIVE: &str = "aarch64-unknown-linux-gnu";
+
+// Deliberately not a general cfg evaluator. Only the two reviewed predicates
+// and array-valued rustflags from ripgrep have a proof here.
+fn inactive_config(bytes: &[u8], host: &str, target: &str) -> bool {
+    if host != NATIVE || target != NATIVE {
+        return false;
+    }
+    let Some(table) = std::str::from_utf8(bytes)
+        .ok()
+        .and_then(|s| s.parse::<toml::Table>().ok())
+    else {
+        return false;
+    };
+    table.len() == 1
+        && table
+            .get("target")
+            .and_then(toml::Value::as_table)
+            .is_some_and(|targets| {
+                !targets.is_empty()
+                    && targets.iter().all(|(selector, opts)| {
+                        matches!(
+                            selector.as_str(),
+                            r#"cfg(all(target_os = "windows", target_env = "msvc"))"#
+                                | "x86_64-unknown-linux-musl"
+                        ) && opts.as_table().is_some_and(|t| {
+                            t.len() == 1
+                                && t.get("rustflags")
+                                    .and_then(toml::Value::as_array)
+                                    .is_some_and(|flags| flags.iter().all(toml::Value::is_str))
+                        })
+                    })
+            })
+}
+
+fn config_bytes(dir: &Path) -> Result<Vec<u8>> {
+    use std::{io::Read, os::unix::fs::OpenOptionsExt};
+    // Pin the directory descriptor before checking entries or opening the file.
+    let fd = File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+        .open(dir)?;
+    let before = fd.metadata()?;
+    let pinned = export::pinned(&fd);
+    let mut entries = fs::read_dir(&pinned)?;
+    ensure!(
+        entries
+            .next()
+            .transpose()?
+            .is_some_and(|e| e.file_name() == "config.toml")
+            && entries.next().is_none(),
+        "expected only root .cargo/config.toml"
+    );
+    let mut file = File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(pinned.join("config.toml"))?;
+    let meta = file.metadata()?;
+    ensure!(
+        meta.is_file() && meta.nlink() == 1 && meta.len() <= 65536,
+        "unsupported root Cargo config"
+    );
+    let mut bytes = vec![];
+    (&mut file).take(65537).read_to_end(&mut bytes)?;
+    export::unchanged(&meta, &file.metadata()?)?;
+    export::unchanged(&before, &fd.metadata()?)?;
+    ensure!(
+        bytes.len() as u64 == meta.len(),
+        "changed root Cargo config"
+    );
+    Ok(bytes)
+}
+
+pub async fn snapshot(
+    p: &Policy,
+    work: &Path,
+    request: &crate::cargo::Request,
+) -> Result<Inventory> {
     ensure!(!work.starts_with(&p.source), "scratch inside source");
     let root = work.join("src");
     for name in [
@@ -249,17 +331,55 @@ pub fn snapshot(p: &Policy, work: &Path) -> Result<Inventory> {
         fs::create_dir(work.join(name))?;
     }
     let mut inventory = Inventory::new();
-    let mut pending = vec![p.source.clone()];
+    let source = export::directory(&p.source)?;
+    let mut pending = vec![(PathBuf::new(), source.metadata()?)];
+    let mut link = None;
     let mut dirs = vec![root.clone()];
     let mut size = 0u64;
-    while let Some(dir) = pending.pop() {
-        for entry in fs::read_dir(dir)? {
-            let path = entry?.path();
-            let name = path
-                .strip_prefix(&p.source)?
-                .to_str()
-                .context("non-UTF8 input")?;
+    while let Some((relative, seen)) = pending.pop() {
+        let parent = export::descend(&source, &relative)?;
+        export::unchanged(&seen, &parent.metadata()?)?;
+        for entry in fs::read_dir(export::pinned(&parent))? {
+            let entry = entry?;
+            let path = entry.path();
+            let relative = relative.join(entry.file_name());
+            let name = relative.to_str().context("non-UTF8 input")?;
             safe(name)?;
+            if name == ".cargo" {
+                // The caller's source is not the build cwd. Refuse inherited
+                // config rather than silently changing its Cargo semantics.
+                for parent in p.source.ancestors().skip(1).chain([Path::new(SDK)]) {
+                    for entry in ["config", "config.toml"] {
+                        ensure!(
+                            matches!(parent.join(".cargo").join(entry).symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound),
+                            "ancestor Cargo config unsupported"
+                        );
+                    }
+                }
+                ensure!(request.cwd == "/src", "ancestor Cargo config unsupported");
+                let bytes = config_bytes(&path)?;
+                let probe = sandbox(p, work, "/src", false, &BTreeMap::new())?
+                    .args(["/opt/rust/bin/rustc", "-vV"])
+                    .output()
+                    .await?;
+                ensure!(probe.status.success(), "SDK host probe failed");
+                let mut hosts = std::str::from_utf8(&probe.stdout)?
+                    .lines()
+                    .filter_map(|s| s.strip_prefix("host: "));
+                ensure!(
+                    inactive_config(&bytes, hosts.next().unwrap_or(""), &request.target)
+                        && hosts.next().is_none(),
+                    "unsupported root Cargo config"
+                );
+                let dest = root.join(name);
+                fs::create_dir(&dest)?;
+                fs::write(dest.join("config.toml"), &bytes)?;
+                stamp(&dest.join("config.toml"), 0o644, p.epoch)?;
+                dirs.push(dest);
+                inventory.insert(name.into(), (0o40755, Blob::bytes(b"directory")));
+                inventory.insert(".cargo/config.toml".into(), (0o644, Blob::bytes(&bytes)));
+                continue;
+            }
             ensure!(
                 !name
                     .split('/')
@@ -271,8 +391,17 @@ pub fn snapshot(p: &Policy, work: &Path) -> Result<Inventory> {
             let value = if meta.is_dir() {
                 fs::create_dir(&dest)?;
                 dirs.push(dest);
-                pending.push(path.clone());
+                pending.push((relative.clone(), meta));
                 (0o40755, Blob::bytes(b"directory"))
+            } else if name == export::LINK && meta.is_symlink() {
+                let text = fs::read_link(&path)?
+                    .into_os_string()
+                    .into_string()
+                    .map_err(|_| anyhow::anyhow!("unsupported link text"))?;
+                export::unchanged(&meta, &path.symlink_metadata()?)?;
+                let id = Blob::bytes(text.as_bytes());
+                link = Some(text);
+                (0o120000, id)
             } else {
                 ensure!(
                     meta.is_file() && meta.len() <= 4 << 30,
@@ -280,7 +409,7 @@ pub fn snapshot(p: &Policy, work: &Path) -> Result<Inventory> {
                 );
                 size += meta.len();
                 ensure!(size <= 64 << 30, "source too large");
-                fs::copy(&path, &dest)?;
+                export::copy(&path, &meta, &dest)?;
                 let mode = if meta.mode() & 0o111 != 0 {
                     0o755
                 } else {
@@ -292,6 +421,10 @@ pub fn snapshot(p: &Policy, work: &Path) -> Result<Inventory> {
             inventory.insert(name.to_owned(), value);
             ensure!(inventory.len() <= 200_000, "source file limit");
         }
+        export::unchanged(&seen, &parent.metadata()?)?;
+    }
+    if let Some(target) = link {
+        export::install_link(p, &root, &target, &inventory)?;
     }
     for name in &p.generated_dirs {
         // Never overlay an existing source directory or create missing parents.
