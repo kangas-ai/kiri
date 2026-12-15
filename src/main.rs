@@ -378,7 +378,7 @@ async fn run(start: Instant) -> Result<bool> {
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in("/var/tmp")?;
     let work = tmp.path();
-    let source = policy::snapshot(&policy, work)?;
+    let source = policy::snapshot(&policy, work, &req).await?;
     req.git = vendor::load(work, &req.cwd, Path::new(policy::SDK), req.units)?;
     cargo::scripts(work)?;
     let driver = Blob::read(File::open(std::env::current_exe()?)?)?;
