@@ -87,6 +87,7 @@ try {
     Set-Location $project
     Put "$project\Cargo.toml" "[package]`nname='winprobe'`nversion='0.1.0'`nedition='2021'`n"
     $test = '#[test] fn runtime_input() { assert_eq!(std::fs::read_to_string("input").unwrap(), "pass"); }'
+    $test += ' #[test] fn no_inherited_linker_search() { assert_ne!(std::env::var("LIB").as_deref(), Ok("KIRI_CALLER_LIB")); }'
     Put "$project\src\lib.rs" $test
     $opts = @('test','--lib','--verbose')
     Put "$project\input" 'pass'
@@ -112,7 +113,10 @@ try {
         Pop-Location
     }
 
-    Probe $cache $opts 0 @('(?m)^KIRI local cold target=', 'test runtime_input \.\.\. ok')
+    $env:LIB = 'KIRI_CALLER_LIB'
+    try {
+        Probe $cache $opts 0 @('(?m)^KIRI local cold target=', 'test runtime_input \.\.\. ok', 'test no_inherited_linker_search \.\.\. ok')
+    } finally { Remove-Item Env:LIB }
     Put "$project\input" 'fail'
     Probe $cache $opts 101 @('(?m)^KIRI local retained target=', '(?m)^\s*Fresh winprobe v', 'test runtime_input \.\.\. FAILED')
     Put "$project\input" 'pass'

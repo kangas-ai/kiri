@@ -11,7 +11,7 @@ use std::{
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
     },
     path::{Path, PathBuf},
-    ptr::{null, null_mut},
+    ptr::null_mut,
 };
 use tokio::process::Command;
 use windows_sys::Win32::{
@@ -339,7 +339,23 @@ pub(super) fn cargo_home() -> Result<PathBuf> {
         PathBuf::from(env::var_os("USERPROFILE").context("missing user profile")?).join(".cargo"),
     ))
 }
+// Machine-wide Visual Studio Installer discovery uses its ProgramData catalog.
+// Resolve machine folders via the shell, never through caller-provided tool paths.
+fn machine_folder(id: u32) -> Result<PathBuf> {
+    use windows_sys::Win32::UI::Shell::SHGetFolderPathW;
+    let mut buf = [0u16; 260]; // SHGetFolderPathW requires a MAX_PATH buffer
+    let hr = unsafe { SHGetFolderPathW(null_mut(), id as i32, null_mut(), 0, buf.as_mut_ptr()) };
+    ensure!(hr == 0, "machine folder unavailable ({hr:#x})");
+    let end = buf
+        .iter()
+        .position(|&c| c == 0)
+        .context("folder path too long")?;
+    normal_path(Path::new(&String::from_utf16(&buf[..end])?))
+}
 pub(super) fn host_tool(name: &str) -> Result<Command> {
+    use windows_sys::Win32::UI::Shell::{
+        CSIDL_COMMON_APPDATA, CSIDL_PROGRAM_FILES, CSIDL_PROGRAM_FILESX86,
+    };
     ensure!(
         matches!(name, "cargo" | "rustc" | "rustdoc"),
         "unsupported host executable"
@@ -359,9 +375,6 @@ pub(super) fn host_tool(name: &str) -> Result<Command> {
         "USERPROFILE",
         "LOCALAPPDATA",
         "APPDATA",
-        "ProgramFiles",
-        "ProgramFiles(x86)",
-        "ProgramW6432",
         "TEMP",
         "TMP",
     ] {
@@ -369,6 +382,13 @@ pub(super) fn host_tool(name: &str) -> Result<Command> {
             cmd.env(key, value);
         }
     }
+    let data = machine_folder(CSIDL_COMMON_APPDATA)?;
+    let programs = machine_folder(CSIDL_PROGRAM_FILES)?;
+    cmd.env("ProgramData", &data)
+        .env("ALLUSERSPROFILE", data)
+        .env("ProgramFiles", &programs)
+        .env("ProgramW6432", programs)
+        .env("ProgramFiles(x86)", machine_folder(CSIDL_PROGRAM_FILESX86)?);
     // Cargo must not resolve the compiler from the project directory or a
     // package-provided PATH entry. MSVC discovery is native (not a vcvars shell).
     let os = normal_path(&PathBuf::from(
