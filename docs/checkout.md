@@ -11,6 +11,19 @@ cargo kiri local "$HOME/kiri-private" test --verbose
 
 Supported options: `--workspace`, `--all-targets`, `--lib`, `--bins`, `--tests`, `--all-features`, `--no-default-features`, `--release`, `--verbose`, `--message-format=json`. Cargo validates combinations. No configuration, wrapper or target-directory arguments. No implicit local mode on missing or broken policy, a remote miss or failed authentication. The runner policy directory, a proof role or an offline-proof binary prevents this mode, even when requested explicitly.
 
+## Why did my second build recompile?
+
+Run the **same request** again with `--verbose`. Read Kiri's target selection first, then Cargo's output for the crate you care about:
+
+| What you see | What it tells you |
+| --- | --- |
+| `local cold` | Kiri selected a new target directory. In default local mode, even a Rust source edit can select a different directory. |
+| `local retained` and Cargo `Compiling` | The directory survived, but Cargo decided this crate needed rebuilding. Retaining a target is not a cache hit for every crate in it. |
+| `local retained` and Cargo `Fresh` | Cargo reused this crate's compiler output. If you requested tests, they still run and can fail. |
+| `local uncached reason=…` | Kiri chose a fresh target for this invocation. See [Reading an uncached reason](#reading-an-uncached-reason). |
+
+If the build is slow despite `Fresh`, check whether the time is spent **running tests**, not compiling them. For the distinction between an empty target and a warm one in measured workloads, see the [results](results.md).
+
 ## What gets reused
 
 * `local cold` creates a private target directory. `local retained` selects an existing directory, **not** a successful action. Cargo still checks its fingerprints and toolchain, decides whether to recompile and executes tests. Look for Cargo's `Fresh` with `--verbose`. There is no serialized success verdict, manifest upload, CAS export or independent reader.
