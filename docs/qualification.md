@@ -8,6 +8,8 @@ The Windows probe targets a standard (non-elevated) user, native x64 MSVC Rust t
 
 The [acceptance script](../scripts/check-native-windows.ps1) first links and runs a test with plain Cargo under the standard account. This is a control, not a Kiri pass: qualification requires the subsequent Kiri cold, retained, edit, and refusal checks to complete.
 
+With the [pinned toolchain](../rust-toolchain.toml), the [two-member workspace probe](../scripts/check-windows-member-edit.ps1) keeps the same private `--cargo-owned` target throughout. Editing a dependency’s compile-time input recompiles both crates and makes `matches_runtime` fail with exit 101. Editing only its runtime expectation then makes the test pass with both crates `Fresh`. Each verdict is compared with plain Cargo using a new target. This checks native retained-target behavior, not restoration on an empty runner.
+
 ## Regular CI checks (no SDK or credentials)
 
 Use a clean checkout of the revision under test on a non-root Linux ARM64 GNU runner with a native C compiler/linker. Provide the [pinned Rust toolchain](../rust-toolchain.toml) for `aarch64-unknown-linux-gnu`, including rustfmt and Clippy. Use a clean Cargo environment: no compiler wrappers, target runners or lint overrides. The locked crates must already be available in the runner's Cargo home or through a configured offline directory source.
