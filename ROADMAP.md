@@ -13,7 +13,7 @@ The first milestone is simple: edit a checkout, run a test twice, and know why K
 | Shared cache | Native REAPI storage client | Live interoperability and performance still need proof. |
 | Distributed compilation | Fixed [compiler experiment](docs/rustc-execution.md) only | Offline prototype tests don't demonstrate worker execution. |
 
-See the [results log](docs/results.md) for what was measured, including unpublished prototypes and failed comparisons.
+See the [benchmarks](docs/results.md) for what was measured, including unpublished prototypes and failed comparisons.
 
 ## Next milestones
 
