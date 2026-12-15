@@ -99,6 +99,23 @@ On an unchanged ten-member workspace, Kiri restored 4.84 GB substantially faster
 
 The four output inventories matched in every repetition. These timings do not measure changed-source reuse, network transfer or fresh test execution.
 
+## NativeLink v1.10.0: local compilation with network storage
+
+On [NativeLink `852ef395`](https://github.com/TraceMachina/nativelink/tree/852ef395), changing one file in `nativelink-error` cost Kiri all **695 local compiler calls** again. The parent’s whole-build cache entry missed, and the writer uploaded about **5.8 GB**. Without an edit, the entry hit, but Kiri still fetched about **5.86 GB** even with the local outputs retained. Bazel transferred nothing in that retained no-op case.
+
+| Starting state | Bazel build phase, seconds | Kiri build phase, seconds |
+|---|---:|---:|
+| Cold stores and outputs | 236.3 (226.9–258.6) | 155.9 (155.3–170.2) |
+| Edited source, only parent cached, empty outputs | 78.9 (78.4–81.0), **failed rustfmt** | 155.3 (155.2–169.1) |
+| Unchanged source, empty outputs | 39.4 (39.3–39.8) | 29.2 (29.1–30.8) |
+| Unchanged source, retained outputs | 2.3 (2.3–2.4) | 29.2 (29.1–31.1) |
+
+Times are medians (min–max) of three alternating repeats on the same ARM64 `c8g.4xlarge`, 16 jobs, with separate cache instances on NativeLink 1.9.5. These are **build-phase measurements, not times to a passing verdict**. Both arms had prefetched dependency archives; the Cargo toolchain SDK was also prebuilt. No RE arm was measured on this storage-only pin.
+
+Bazel 9.3.1 built `//...` (215 targets, including hermetic LLVM/glibc and rustfmt/Clippy checks), then ran `test //... --nocache_test_results`. Kiri `809bb149` ran `cargo kiri test --workspace --tests --profile bazelref` (686 Cargo units, 158 harnesses) with an added profile: opt-level 0, no debuginfo, no stripping, no incremental compilation. The default development profile ran out of memory while linking. The requested outputs and checks differ, so the two columns are **not a client speed ratio**.
+
+Neither workflow delivered a full green test suite. Bazel’s edited build failed its formatting check in all three repeats; only 44, 92 and 111 of 163 test targets ran. In full Bazel runs the MongoDB test timed out every time and the namespace test failed twice in nine runs. Kiri stopped at its first failing harness because the sandbox lacked system CA certificates (22 passed, one failed, one ignored); this Kiri revision refused `--no-fail-fast`. Separately, an independent Kiri reader restored just `error_tests` and passed all 14 cases in 0.70 s with zero compiles; there was no corresponding Bazel cell for that subset.
+
 ## NativeLink: building the full workspace locally
 
 A cold `cargo kiri build --workspace --tests --profile smol --kiri-out "$fresh_export"` completed in **198.1 s** on Linux ARM64 (`c8g.4xlarge`, 16 jobs; `fresh_export` names a new absolute path). This was a development build of Kiri, not a released binary, driving NativeLink `f22e642f` with Cargo/rustc 1.97.1, lockfile `8a734d2b`, and workload SDK `a32ea5f6`. The SDK includes 575 locked registry packages and the locked Git dependency `ginepro`. The offline-proof client started with an empty private disk cache and recorded 717 local compiler calls, 704 Cargo units, 11 probes, one final-key miss, zero unit reads and 179 payload objects (1.52 GB). **No tests were launched and no remote worker was used.** The 351.9 s Bazel seed above is not a matched baseline: different targets, code generation, and cache transport. There is no paired cold-build or edited-build speed ratio yet.
