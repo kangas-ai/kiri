@@ -44,7 +44,7 @@ On ripgrep `3e85c6c1` with Kiri `9eee0a9f` and Rust 1.100.1 (Linux ARM64), the r
 | `-p ripgrep --test integration` (386 cases) | 35.42 s / 61 compiles | 31.86 s / 62 | 3.59 s / 2 |
 | `-p ignore --lib` (217 cases) | 14.23 s / 17 compiles | 12.35 s / 17 | 0.072 s / 0 |
 
-Each cell is one command timed through fresh tests, excluding parent setup and the separate CLI checks. All 603 named outcomes matched across the three edited arms: only `feature::f1404_nothing_searched_warning` failed, as intended. The edited `rg` emitted the same warning on stderr, no stdout and exit status 2 in all three arms; its type list and search output also matched. **Neither suite was faster than either baseline.** This was local storage, not a shared-cache transfer or an exact-revision restore.
+Each cell is one command timed through fresh tests, excluding parent setup and the separate CLI checks. The Kiri reader and `--kiri-control` used the same **debug-built Kiri client** and each spent about 7.4 s preparing the request. These are diagnostic wall times, not release-client performance; the compiler counts and named verdicts do not depend on subtracting any preparation estimate. All 603 named outcomes matched across the three edited arms: only `feature::f1404_nothing_searched_warning` failed, as intended. The edited `rg` emitted the same warning on stderr, no stdout and exit status 2 in all three arms; its type list and search output also matched. **Neither suite was faster than either baseline.** This was local storage, not a shared-cache transfer or an exact-revision restore.
 
 ### Earlier shared-storage trial: two-suite totals
 
