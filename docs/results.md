@@ -9,6 +9,17 @@
 
 These are workload results, not release-wide speed ratios. The storage trials below compiled locally; only the [remote execution trials](#remote-execution-which-actions-ran-on-workers) placed compiler work on workers.
 
+## What can an empty runner reuse after an edit?
+
+**An unchanged dependency can survive an application edit even when the final build key misses.** In one Linux ARM64 development fixture (Rust/Cargo 1.100.1, private disk store, no remote execution), the parent built a small application and `cfg-if` 1.0.5. We changed the application but left its test expectation unchanged. The reader started with an empty target and only the read-only parent store.
+
+| | Parent writer | First edited reader |
+|---|---|---|
+| Compiler work | Compiled `cfg-if` and the app | Verified and restored the parent’s `cfg-if` products; compiled only the app |
+| Fresh `parent_value` test | Passed | Failed with exit 101, as it did under clean Cargo |
+
+The reader read 15,271 bytes from local storage, uploaded nothing and made no network calls. This proves reuse of one real compiler output set, not a network-cache speedup or general registry coverage. For the larger application below, the measured first edit did **not** restore a compiler output. Prefer retained Cargo as the baseline when a developer already has a warm target.
+
 ## ripgrep: local edits and empty runners
 
 ### With a parent-primed target

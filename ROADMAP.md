@@ -1,6 +1,6 @@
 # Kiri roadmap
 
-The first milestone is simple: edit a checkout, run a test twice, and know why Kiri did or didn't rebuild it. Cargo stays in charge of dependency resolution. No server should be needed for local use.
+The first 1.0 milestone is an ordinary edit: start with only the parent revision cached and an empty target, reuse verified unchanged compiler outputs, rebuild affected units, and reach the same fresh test verdict as plain Cargo. Measure time through that verdict against both clean Cargo and a retained target. Remote execution is secondary; cross-compilation is a post-1.0 goal.
 
 ## Compatibility today
 
