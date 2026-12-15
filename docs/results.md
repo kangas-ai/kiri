@@ -117,7 +117,7 @@ The four output inventories matched in every repetition. These timings do not me
 
 ## NativeLink v1.10.0: local compilation with network storage
 
-On [NativeLink `852ef395`](https://github.com/TraceMachina/nativelink/tree/852ef395), changing one file in `nativelink-error` cost Kiri all **695 local compiler calls** again. The parent’s whole-build cache entry missed, and the writer uploaded about **5.8 GB**. Without an edit, the entry hit, but Kiri still fetched about **5.86 GB** even with the local outputs retained. Bazel transferred nothing in that retained no-op case.
+On [NativeLink `852ef395`](https://github.com/TraceMachina/nativelink/tree/852ef395), changing one file in `nativelink-error` cost Kiri all **695 local compiler calls** again. The parent’s whole-build cache entry missed, and the writer uploaded about **5.8 GB**. Without an edit, the entry hit, but Kiri still fetched about **5.86 GB** in the nominally retained arm. The driver preserved a directory Kiri did not use: ordinary Kiri invocations had fresh scratch and no retained export or receipt. This was not a measurement of verified local Kiri reuse. Bazel transferred nothing with its own outputs retained.
 
 | Starting state | Bazel build phase, seconds | Kiri build phase, seconds |
 |---|---:|---:|
