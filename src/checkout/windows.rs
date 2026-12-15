@@ -32,11 +32,17 @@ fn check(ok: i32) -> io::Result<()> {
         Ok(())
     }
 }
-fn info(p: &Path) -> Result<BY_HANDLE_FILE_INFORMATION> {
-    let file = fs::OpenOptions::new()
-        .access_mode(FILE_READ_ATTRIBUTES)
+fn open_metadata(p: &Path, access: u32) -> io::Result<fs::File> {
+    fs::OpenOptions::new()
+        .access_mode(access)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(p)?;
+        .open(p)
+}
+fn info(p: &Path) -> Result<BY_HANDLE_FILE_INFORMATION> {
+    let file = open_metadata(p, FILE_READ_ATTRIBUTES)?;
+    handle_info(&file)
+}
+fn handle_info(file: &fs::File) -> Result<BY_HANDLE_FILE_INFORMATION> {
     unsafe {
         let mut i = mem::zeroed();
         check(GetFileInformationByHandle(file.as_raw_handle(), &mut i))?;
@@ -223,11 +229,13 @@ impl Principals {
                 || IsWellKnownSid(sid, WinBuiltinAdministratorsSid) != 0
         }
     }
-    fn acl(&self, path: &Path, private: bool, is_dir: bool) -> Result<()> {
+    fn acl(&self, file: &fs::File, private: bool, is_dir: bool) -> Result<()> {
         unsafe {
             let (mut owner, mut acl, mut descriptor) = (null_mut(), null_mut(), null_mut());
-            let status = GetNamedSecurityInfoW(
-                wide(path.to_str().context("unsupported path")?).as_ptr(),
+            // Cargo's incremental files can exceed MAX_PATH. Query the open
+            // object, not its normalized DOS name through another Win32 API.
+            let status = GetSecurityInfo(
+                file.as_raw_handle(),
                 SE_FILE_OBJECT,
                 OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
                 &mut owner,
@@ -304,7 +312,7 @@ pub(super) fn private(p: &Path) -> Result<()> {
         .into_iter()
         .rev()
     {
-        who.acl(parent, false, true)?;
+        who.acl(&open_metadata(parent, READ_CONTROL)?, false, true)?;
     }
     // Verify pre-existing contents too. Cargo uses hard links internally: every
     // name of a multiply-linked file must be accounted for within this tree.
@@ -313,9 +321,10 @@ pub(super) fn private(p: &Path) -> Result<()> {
     while let Some(path) = stack.pop() {
         // Reject Win32-normalized names before opening anything by DOS path.
         let path = normal_path(&path)?;
-        let i = info(&path)?;
+        let file = open_metadata(&path, FILE_READ_ATTRIBUTES | READ_CONTROL)?;
+        let i = handle_info(&file)?;
         let dir = i.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0;
-        who.acl(&path, true, dir)?;
+        who.acl(&file, true, dir)?;
         if dir {
             for entry in path.read_dir()? {
                 stack.push(entry?.path());
