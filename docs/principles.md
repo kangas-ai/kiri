@@ -12,6 +12,18 @@ For every new reuse path, show a hit and a change that must invalidate it. Compa
 
 A project shouldn't need a second set of build definitions to get faster builds. Respect Cargo's dependency resolution, features and profiles. If Kiri can't preserve the meaning of an option, reject it clearly rather than silently dropping it.
 
+## Avoid work before placing it
+
+Siso is the inspiration: it brings remote execution to Ninja builds without making remote execution the goal. Kiri applies that idea to Cargo. Start with the output the developer asked for. If a verified test executable is already available, run it; don't dispatch its compiler or fetch its intermediate libraries just because workers are idle. If Cargo can reuse an intact local target, don't download a replacement merely to record a cache hit.
+
+For the work that remains, exploit parallelism where it shortens the build. Judge placement by time to usable outputs or a fresh test verdict, not by remote action count or occupied slots.
+
+## Explain the result first
+
+A developer running tests wants to know whether they passed. If Kiri reused the executable but the test failed, show the failing test and its diagnostic first. A cache hit is not the headline. Never hide a failure, a refusal, or an action the developer needs to take behind verbose output.
+
+When someone asks why the second build was slow, explain what ran and why in Cargo terms. If Kiri knows a dependency changed, name it; if it doesn't know why Cargo rebuilt a crate, say so. Make timings, cache keys, and worker traces available for a deeper investigation without requiring them to understand the first answer. Use the same order in guides: outcome, explanation, evidence.
+
 ## Make local use worthwhile
 
 A developer working alone should benefit without an account, a server or a subscription. Keep the local path useful in its own right. Compare it with Cargo using a retained `target/`, not just with a cold build. Today the [offline proof](qualification.md) still requires a configured runner and SDK.
