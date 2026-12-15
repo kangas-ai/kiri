@@ -2,7 +2,7 @@
 
 Kiri is an experimental Rust build accelerator for Cargo, inspired by [Siso](https://chromium.googlesource.com/build/+/refs/heads/main/siso/README.md). Kiri grew out of experience running remote builds for Chromium.
 
-Kiri connects Cargo builds to remote build execution (RBE) infrastructure without asking you to maintain a second set of build rules. You can use Kiri entirely on your own machine. No RBE server or shared cache is required. Cargo resolves the dependencies from your `Cargo.toml` and `Cargo.lock`. Kiri can use an RBE backend such as Buildbarn or NativeLink to look up a build and fetch its outputs on another machine. You can start with just the shared cache and compile locally; running compiler jobs on remote workers is still experimental.
+Kiri aims to avoid unnecessary compiler work before deciding where to run the rest. Cargo still resolves your dependencies; there’s no second set of build rules. You can start on one machine without a server. With a configured shared cache, a fresh runner can reuse a verified test executable, but it always runs the test again. Sending compiler jobs to remote workers is a separate, experimental feature.
 
 ## How it works
 
