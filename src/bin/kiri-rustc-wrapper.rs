@@ -1,7 +1,10 @@
 //! Cargo supplies the next executable (rustc, or its workspace wrapper) as argv[1].
 //! Do not inspect compiler arguments or load Kiri policy in an ambient build.
+#[cfg(target_os = "linux")]
 use std::io::ErrorKind;
+#[cfg(target_os = "linux")]
 use std::os::unix::process::CommandExt;
+#[cfg(target_os = "linux")]
 use std::process::{Command, ExitCode};
 
 // Use the very same checksum-verified private AC/CAS as the offline proof;
@@ -17,6 +20,7 @@ mod local;
 #[cfg(target_os = "linux")]
 mod native;
 
+#[cfg(target_os = "linux")]
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
     let Some(next) = args.next() else {
@@ -44,8 +48,6 @@ fn main() -> ExitCode {
     } else {
         command.args(args);
     }
-    #[cfg(not(target_os = "linux"))]
-    command.args(args);
     // Default and unsupported: preserve stdio, jobserver FDs, argv and status.
     let err = command.exec();
     eprintln!("kiri-rustc-wrapper: cannot exec compiler: {err}");
@@ -54,4 +56,10 @@ fn main() -> ExitCode {
     } else {
         126
     })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn main() -> std::process::ExitCode {
+    eprintln!("native-wrapper requires Linux");
+    std::process::ExitCode::FAILURE
 }

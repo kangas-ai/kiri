@@ -10,10 +10,17 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 
+#[cfg(target_os = "linux")]
 pub mod auth;
-#[cfg(all(feature = "remote-execution", not(feature = "offline-proof")))]
+#[cfg(all(
+    target_os = "linux",
+    feature = "remote-execution",
+    not(feature = "offline-proof")
+))]
 pub mod execution;
+#[cfg(target_os = "linux")]
 mod proto;
+#[cfg(target_os = "linux")]
 pub mod remote;
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]

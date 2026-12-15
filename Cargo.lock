@@ -146,6 +146,7 @@ dependencies = [
  "toml",
  "tonic",
  "tower 0.4.13",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
