@@ -5,6 +5,15 @@ use std::time::Instant;
 #[cfg(unix)]
 mod native;
 
+#[cfg(unix)]
+pub(crate) fn allow_tool_entry() -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !native::managed(std::path::Path::new("/etc/gl-hermetic"))?,
+        "managed installation forbids native tool entry"
+    );
+    crate::checkout::allow_checkout()
+}
+
 async fn dispatch(start: Instant, argv: Vec<String>) -> anyhow::Result<bool> {
     let args = if argv.first().is_some_and(|s| s == "kiri") {
         &argv[1..]
@@ -37,8 +46,22 @@ async fn dispatch(start: Instant, argv: Vec<String>) -> anyhow::Result<bool> {
     }
 }
 
+pub fn run() -> std::process::ExitCode {
+    #[cfg(unix)]
+    if let Some(result) = crate::session_adapter::self_entry() {
+        return match result {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(_) => {
+                eprintln!("kiri: session tool request failed");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
+    run_session()
+}
+
 #[tokio::main(worker_threads = 4)]
-pub async fn run() -> std::process::ExitCode {
+async fn run_session() -> std::process::ExitCode {
     let start = Instant::now();
     #[cfg(unix)]
     let mut term =

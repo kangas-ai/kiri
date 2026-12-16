@@ -21,7 +21,7 @@ With Rust and a native linker installed, build the Cargo subcommand from this re
 ```sh
 git clone https://github.com/kangas-ai/kiri.git
 cd kiri
-cargo install --locked --path . --bin kiri --bin cargo-kiri --bin kiri-session-rustc
+cargo install --locked --path . --bin kiri --bin cargo-kiri
 ```
 
 For a first run, make a small library and give Kiri a private directory outside the checkout:

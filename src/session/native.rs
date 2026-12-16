@@ -80,8 +80,7 @@ pub(super) async fn run(args: &[String]) -> Result<bool> {
     // An unsupported offer delegates; a lookup/validation error never delegates.
     let adapter = if can_attach(args)? {
         let actions = SessionActions::new(Policy::LocalOrRestore);
-        let exe = env::current_exe()?.with_file_name("kiri-session-rustc");
-        let adapter = SessionAdapter::start(&exe, move |_offer| {
+        let adapter = SessionAdapter::for_current_cli(move |_offer| {
             match actions.without_worker::<Infallible>(|| Ok(Lookup::Unsupported))? {
                 Decision::Local => Ok(session_adapter::Decision::Local),
                 Decision::Installed(never) => match never {},
