@@ -61,6 +61,8 @@ The [sandbox code](../src/policy.rs) currently expects:
 
 In the ARM64 qualification of `configured_source_is_preserved_and_bound`, the stock host refused at this step. On the configured test host, the same release CLI and test executable, without a rebuild, passed the exact test against the same read-only SDK. That result qualifies the cache check on the configured host, not sandbox support on every Ubuntu installation.
 
+For the Rust 1.94 launcher regression, use an SDK with Cargo and rustc 1.94.0 and `/bin/bash`. The `compiler_watch_preserves_cargos_hyphenated_binary_path` test runs a helper using the path Cargo supplied at compile time, both after a build and on a fresh reader hit.
+
 With that environment ready, set `KIRI_PROOF_SDK` to the verified digest and run:
 
 ```sh
