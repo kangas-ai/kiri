@@ -139,7 +139,7 @@ async fn serve(peer: Arc<Mutex<Peer>>, dir: &Path) -> Result<impl AsyncFn() -> R
 fn prepared() -> Prepared {
     Prepared {
         source: Default::default(),
-        driver: Blob::bytes(b"driver"),
+        build_contract: Blob::bytes(b"build-contract"),
         bwrap: Blob::bytes(b"sandbox"),
         kernel: "fixture".into(),
     }

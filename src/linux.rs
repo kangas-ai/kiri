@@ -383,8 +383,7 @@ async fn linux_run(start: Instant, argv: &[String], args: &[String]) -> Result<b
     let work = tmp.path();
     let source = policy::snapshot(&policy, work, &req).await?;
     req.git = vendor::load(work, &req.cwd, Path::new(policy::SDK), req.units)?;
-    cargo::scripts(work)?;
-    let driver = Blob::read(File::open(std::env::current_exe()?)?)?;
+    let build_contract = cargo::scripts(work)?;
     let bwrap = Blob::read(File::open("/usr/bin/bwrap")?)?;
     let kernel = fs::read_to_string("/proc/sys/kernel/osrelease")?;
     prepared_run(
@@ -397,7 +396,7 @@ async fn linux_run(start: Instant, argv: &[String], args: &[String]) -> Result<b
         },
         Prepared {
             source,
-            driver,
+            build_contract,
             bwrap,
             kernel,
         },
@@ -409,7 +408,7 @@ async fn linux_run(start: Instant, argv: &[String], args: &[String]) -> Result<b
 
 struct Prepared {
     source: policy::Inventory,
-    driver: Blob,
+    build_contract: Blob,
     bwrap: Blob,
     kernel: String,
 }
@@ -427,7 +426,7 @@ impl Prepared {
             &policy.commit_env,
             &self.kernel,
             &self.bwrap,
-            &self.driver,
+            &self.build_contract,
         ))?;
         let input = Blob::of(&(&platform, &self.source, req))?;
         let graph = Graph::from([(
@@ -464,7 +463,7 @@ async fn prepared_run(
     let mut plan = prepared.plan(policy, req)?;
     let Prepared {
         source,
-        driver,
+        build_contract,
         bwrap,
         kernel,
     } = prepared;
@@ -582,7 +581,7 @@ async fn prepared_run(
                 &policy.generated_dirs,
                 &kernel,
                 &bwrap,
-                &driver,
+                &build_contract,
             ))?;
             units::build(&remote, policy, work, req, &source, &unit_platform).await?
         } else if leaves::enabled(policy, req) {
@@ -595,7 +594,7 @@ async fn prepared_run(
                 policy.jobs,
                 &kernel,
                 &bwrap,
-                &driver,
+                &build_contract,
                 &req,
             ))?;
             leaves::build(&remote, policy, work, req, &realm, &source, explain).await?
