@@ -34,6 +34,31 @@ The tests below drive client code with scripted streams, cache replies and graph
 
 **CI selection.** On public PRs and pushes to `main`, the pinned ARM64 job in [CI](../.github/workflows/ci.yml) runs [the Linux gate](../scripts/check-linux-arm64.sh). Its separate `--features remote-execution --all-targets` test invocation includes these non-ignored library tests. Neither default-only nor `--all-features` is a substitute: `offline-proof` excludes `execution` from the library.
 
+## Compare one workspace test link locally (no worker)
+
+The public [`fail` fixture](../tests/common/fixture.rs) has three crates and no external dependencies. Its `app` library test `sum` expects 8 but `left + right` returns 7. A link without a launch, a compiler error (also exit 101), and a successful zero-test filter are all wrong.
+
+From the repository root on Unix, with the pinned Rust toolchain, a native linker, and Kiri's locked Cargo dependencies cached, run:
+
+```sh
+export RUSTUP_TOOLCHAIN="$(rustup show active-toolchain | cut -d' ' -f1)"
+cargo test --locked --offline --example proof workspace_harness::tests::synthetic_workspace_link_records_real_local_harness -- --exact
+```
+
+This builds a real local harness, constructs synthetic inventory, install and worker records, then checks them against the executable. Fresh plain Cargo in a second temporary workspace and a fresh launch of the installed harness must both report exactly `test sum ... FAILED` and exit 101. The test also checks cache hits, no Execute, a mismatched action, changed executable bytes/mode and a zero-test launch. No SDK image, endpoint, credentials or retained trial files are required.
+
+To inspect the plain Cargo result separately (the last command **should fail**):
+
+```sh
+d=$(mktemp -d)
+cargo run --locked --offline --example proof -- fixture "$d/ws" fail
+cargo test --manifest-path "$d/ws/Cargo.toml" --locked --offline -p app --lib -- --exact sum
+```
+
+**What the comparison means.** `proof workspace-harness local-comparison EXPORT INSTALL.json WORKER.json` checks the [record shapes](../examples/proof/workspace_harness.rs) for one link: matching action, operation and output; a claimed uncached Execute and one successful worker start/finish pair; and an inventory-matched Cargo target slot whose bytes and executable mode agree. Success reports `worker_execution_verified: false`. The verifier cannot authenticate either record's origin. It refuses any scope other than `local-comparison`, even for two perfectly matching records. Establishing placement requires independently collected service evidence for that same action, operation and output, not another copy of a client receipt. Neither record establishes the source or SDK identity.
+
+Only run the comparison on a trusted, immutable export of this fixture with a compatible native runtime: it executes the supplied binary under your account, **not** in a sandbox. The reproducible test above generates its own inputs. It does not dispatch a Cargo link, qualify an SDK or measure performance.
+
 ## Separate live milestone (not satisfied by offline tests)
 
 On an independently authorized, isolated service, use the [single-action and graph qualification procedure](rustc-execution.md). Match client action digests to server AC reads and worker start/finish records. Require six graph submissions on cold base, zero on warm base and four after changing the leaf. Verify the final outputs against independent compiler controls and confirm from service records that the client downloaded no intermediate libraries. Check worker isolation and that cache-only credentials cannot execute. Keep eviction and cancellation scenarios synthetic; **do not inject faults into a live service**.
