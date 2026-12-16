@@ -55,7 +55,7 @@ To use an existing [REAPI](https://github.com/bazelbuild/remote-apis) cache in C
 cargo kiri test --workspace --tests
 ```
 
-The writer compiles and publishes the outputs. The reader looks up the requested build, checks the downloaded files and runs the tests on its own machine. This mode uses the source snapshot selected by the runner’s policy, not whatever happens to be in the current directory. The [shared-cache setup guide](docs/native-buildbarn.md) covers the SDK, server permissions and first build.
+The writer compiles and publishes the outputs. The reader looks up the requested build, checks the downloaded files and runs the tests on its own machine. This mode uses the source snapshot selected by the runner’s policy, not whatever happens to be in the current directory. A read-only hit needs no remote worker. To see whether it helped, time the reader through verified output and report fresh test execution separately; downloaded bytes alone do not tell you how long the runner waited. See the [shared-cache setup guide](docs/native-buildbarn.md) and [restore timing guide](docs/performance.md#time-a-cold-runner-with-a-warm-cache).
 
 ### Workspace mode and unit mode
 

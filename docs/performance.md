@@ -22,6 +22,12 @@ Kiri emits a `KIRI` JSON record. Interpret the fields together:
 
 Don't add elapsed milestones together. A final-only fixture hit should require one index lookup and two object reads (document and executable). That count is specific to the fixture, not a guarantee for every workspace or a count of network RPCs.
 
+### Time a cold runner with a warm cache
+
+Publish the exact revision with a writer, retire it, then start a read-only client with an empty target and no local cache. Time the reader externally through publication of the verified output directory. `usable_ms` is an earlier milestone, not the time at which the caller can use the export. If the caller then runs Cargo, also time the whole sequence through Cargo’s exit; keep restore, freshness checks and test execution separate. Record actual compiler starts, not just Cargo’s unit count.
+
+To evaluate a download optimization, keep the requested output contract fixed. An export that promises individual files must still supply them. If a reader instead installs programs from an archive, count the **distinct blob identities** needed by that operation, not the difference between archive size and installed filesystem size. Check every installed program’s digest, size and mode against the control, including helper binaries. A saving predicted from the manifest is not a measured transfer or wall-time saving. If two client builds use different cache identities, give each its own seed rather than rewriting the old entry.
+
 ### Fresh no-run program exports
 
 On a Linux reader's final-key hit, `--no-run --kiri-out` can move a program from invocation-private scratch into unpublished staging. This applies only to a single-link file on the same filesystem; it never consumes a shared CAS file. For a hard-linked source or a cross-filesystem export, Kiri uses an independent clone or streamed copy instead. Kiri still checks the staged program's digest and exact executable mode before publishing the directory. Writer, control and retained-output exports do not use this move path.

@@ -19,7 +19,7 @@ See the [benchmarks](docs/results.md) for what was measured, including unpublish
 
 1. **Use an ordinary checkout.** Include uncommitted edits. Keep host-local results separate from trusted shared artifacts. Make the SDK reproducible from user-controlled inputs.
 2. **Explain each decision.** Show whether a request hit, missed or bypassed the cache, what was fetched and which work ran. Distinguish an unknown cause from a known changed input.
-3. **Reuse more after edits.** Compare planner predictions with fresh Cargo outputs. Cover features, targets, missing files and dynamic reads before widening reuse. If inputs can't be bounded, decline reuse.
+3. **Reuse more after edits.** Qualify one dependency chain end to end: publish a parent, start the edited reader with an empty target, and show that a downstream compiler uses the restored product. A changed input or feature must miss and match clean Cargo. For `--extern` and `-L` inputs, the key and compiler must see the same files, directory membership and absent paths. A read-only view over backing files that another build can change is not sufficient. Keep the action local until those inputs can be bounded.
 4. **Reduce local I/O.** Avoid reading and copying verified outputs twice. Preserve independent exports and detect corruption even when timestamps match. Compare with a retained Cargo target.
 5. **Qualify shared builds.** Demonstrate independent read-only restores, then [remote execution](docs/remote-execution.md) on workers that verify the requested environment. Test eviction and failure as well as hits.
 
