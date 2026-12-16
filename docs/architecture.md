@@ -6,6 +6,58 @@ Kiri separates **producing the programs** from **running them**. It can reuse th
 
 The [SDK](sdk.md) supplies the compiler, linker and system libraries. Its identity matters even when the source and `Cargo.lock` are unchanged.
 
+## Intended architecture: avoid the action first
+
+Like Siso with Ninja, Kiri starts with the requested output. Cargo still decides which units are fresh. On a fresh runner after an edit, the parent build is a place to look for reusable products, not proof that they are valid.
+
+```text
+Caller requests a test build
+  │
+  ▼
+Parent Kiri session: load policy; ask what outputs the caller needs.
+  │
+  ├─ Verified final result? Supply the program and runtime files;
+  │  run the selected tests fresh. No compiler or worker needed.
+  ├─ Final miss under strict reader policy? Stop. No build or write.
+  │
+  └─ Build permitted: consult parent manifests. No bulk restore required.
+       │  Install verified Cargo state early where it can avoid work.
+       ▼
+     Start workspace-selected Cargo ONCE, with Kiri’s wrapper configured.
+       │
+       ├─ Cargo says Fresh → no compiler request, no per-action lookup.
+       │
+       └─ Cargo requests a compile → wrapper contacts the same session.
+            │
+            ├─ Cannot establish the action’s inputs or execution environment?
+            │    Delegate locally if allowed; otherwise refuse. An ordinary
+            │    local exec does not give Kiri a verified result to publish.
+            │
+            └─ Qualified action → look up its digest BEFORE launching the tool.
+                 │
+                 ├─ Hit → fetch and verify declared outputs and diagnostics.
+                 │        Missing or corrupt payload? Stop; do not rebuild.
+                 │
+                 └─ Miss → if permitted, run on a worker or supervise a local
+                           compile. Observe successful completion and verify
+                           outputs; publish only with writer authority.
+                               │
+            Verified hit or successful execution
+                 │
+                 ├─ Local consumer: supply the exact artifact at its expected
+                 │  path and keep it stable until the consumer has used it.
+                 └─ Remote consumer: pass the CAS digest as an input; no need
+                    to download an intermediate just to upload it again.
+
+     Cargo continues scheduling dependents in the same build. For a test
+     request, run the selected harnesses with this invocation’s runtime inputs.
+     Kiri returns the fresh verdict (or reports a refusal without a verdict).
+```
+
+There are two distinct ways to avoid execution: Cargo can recognize a verified product as fresh and never request a tool, or the tool can be requested and satisfied by an Action Cache hit. Neither is a worker execution. Only materialize bytes where the consumer needs them. For tests, measure through the fresh verdict, not just delivery of the executable.
+
+This is the intended session flow, not a description of the current default `cargo kiri` build path. In particular, a cache connection does not install a compiler wrapper or enable worker dispatch. A strict read-only client stops on a final-result miss; it does not fall through to execution. See [measured results](results.md) and [remote execution support](remote-execution.md) for what has been demonstrated.
+
 ## Follow one invocation
 
 1. **Select the inputs.** [The CLI](../src/main.rs) reads the [runner policy](../src/policy.rs) and [parses the Cargo request](../src/cargo.rs). The configured snapshot supplies the source, not the directory from which you launched Kiri. This is an experimental Linux ARM64 runner setup, not an installer for a developer laptop.

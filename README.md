@@ -12,6 +12,8 @@ Inspired by Chromium’s [Siso](https://chromium.googlesource.com/build/+/refs/h
 
 **For work that still needs compiling**, Kiri has demonstrated hybrid remote execution on a real Cargo workload. In one [NativeLink build](docs/results.md#remote-execution-which-actions-ran-on-workers), workers ran 252 compiler invocations and the coordinator ran 470 locally. None of the 179 workspace units ran remotely in that trial. The [public RE guide](docs/remote-execution.md) shows what you can reproduce today; the experimental workspace client is not the default build path. Connecting a shared cache alone does not dispatch a compiler.
 
+The [intended session architecture](docs/architecture.md#intended-architecture-avoid-the-action-first) distinguishes two ways to avoid a compile: Cargo can recognize an output as fresh and never request the compiler, or Kiri can satisfy a compiler request from a verified result. Neither requires a worker to run.
+
 ## Try it locally on Linux
 
 With Rust and a native linker installed, build the Cargo subcommand from this repository:

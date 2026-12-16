@@ -20,6 +20,8 @@ These are workload results, not release-wide speed ratios. The storage trials be
 
 The reader read 15,271 bytes from local storage, uploaded nothing and made no network calls. This proves reuse of one real compiler output set, not a network-cache speedup or general registry coverage. The release-build ripgrep comparison below measures whether avoiding additional compilations shortened the wait for fresh tests. Prefer retained Cargo as the baseline when a developer already has a warm target.
 
+To exercise the planner’s parent-only edit cases without an SDK or a server, run `cargo test --locked --test edit_reuse_simulation`. The [test](../tests/edit_reuse_simulation.rs) models products as bytes, including edits that cancel out in the final output. It checks which units are retained, not just the final verdict. It is not a real compiler restore, a worker execution, or a wall-time benchmark. For the separate public fixture that links and runs a real local harness, see [the RE guide](remote-execution.md#compare-one-workspace-test-link-locally-no-worker).
+
 ## ripgrep: local edits and empty runners
 
 ### With a parent-primed target
