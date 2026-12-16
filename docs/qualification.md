@@ -8,7 +8,11 @@ The Windows probe targets a standard (non-elevated) user, native x64 MSVC Rust t
 
 The [acceptance script](../scripts/check-native-windows.ps1) first links and runs a test with plain Cargo under the standard account. This is a control, not a Kiri pass: qualification requires the subsequent Kiri cold, retained, edit, and refusal checks to complete.
 
-With the [pinned toolchain](../rust-toolchain.toml), the [two-member workspace probe](../scripts/check-windows-member-edit.ps1) keeps the same private `--cargo-owned` target throughout. Editing a dependency’s compile-time input recompiles both crates and makes `matches_runtime` fail with exit 101. Editing only its runtime expectation then makes the test pass with both crates `Fresh`. Each verdict is compared with plain Cargo using a new target. This checks native retained-target behavior, not restoration on an empty runner.
+## Packaged workspace edits on Apple Silicon and Windows x64 MSVC
+
+Both native jobs run the same [two-member workspace probe](../scripts/native-member-edit.rs) with the [pinned toolchain](../rust-toolchain.toml). Valid builds keep the same private `--cargo-owned` target. Editing a dependency’s compile-time input recompiles both crates and makes `matches_runtime` fail with exit 101. Editing only its runtime expectation then makes the test pass with both crates `Fresh`. Each verdict is compared with plain Cargo using a new target.
+
+After a passing build, the probe renames the member directory without changing either manifest. Plain Cargo must report the missing member manifest (101); Kiri must refuse unavailable locked workspace metadata (1) before selecting any target. Neither may run the old test. Renaming the directory back must let the named test run and pass on the original retained target. This checks native retained-target behavior, not restoration on an empty runner.
 
 ## Regular CI checks (no SDK or credentials)
 
@@ -56,6 +60,10 @@ The [sandbox code](../src/policy.rs) currently expects:
 - A non-root Linux ARM64 user who can run `/usr/bin/bwrap` (bubblewrap) with unprivileged user namespaces.
 - A read-only SquashFS image mounted at `/opt/gl-hermetic/sdk` with no nested mounts. Inside it, provide Rust under `/opt/rust`, vendored crates under `/opt/vendor`, the system tools and libraries needed to compile and link, and empty `/src`, `/target`, `/tmp`, `/pilot`, `/dev` and `/proc` directories. The vendor fixture requires `itoa` 1.0.19 in the SDK.
 - An independently verified SHA-256 digest for that SDK. Kiri checks the mount layout but doesn't verify that the supplied digest belongs to the mounted image.
+
+**Ubuntu 24.04: `SDK host probe failed`.** If the first bubblewrap error is `bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted`, the sandbox could not bring up its private loopback interface. The cache and fixture tests have not run yet. Check the kernel audit log for an AppArmor denial for `bwrap` at the same time. Use a runner approved for unprivileged user and network namespaces; do not disable AppArmor or the system-wide user-namespace restriction to make the test pass.
+
+In the ARM64 qualification of `configured_source_is_preserved_and_bound`, the stock host refused at this step. On the configured test host, the same release CLI and test executable, without a rebuild, passed the exact test against the same read-only SDK. That result qualifies the cache check on the configured host, not sandbox support on every Ubuntu installation.
 
 For the Rust 1.94 launcher regression, use an SDK with Cargo and rustc 1.94.0 and `/bin/bash`. The `compiler_watch_preserves_cargos_hyphenated_binary_path` test runs a helper using the path Cargo supplied at compile time, both after a build and on a fresh reader hit.
 

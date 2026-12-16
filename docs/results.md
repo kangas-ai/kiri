@@ -171,6 +171,8 @@ Each cell is one build on Linux ARM64 with Rust 1.94.0 and an empty target direc
 
 ## Remote execution: which actions ran on workers?
 
+**What you can reproduce today:** the public [remote execution guide](remote-execution.md) describes the supported experiment. The workspace measurements below used experimental clients. A verified shared-cache download, a compiler command replayed locally in an isolated SDK, and an uncached worker execution are three different results. For a workspace test link, require a worker execution record, a verified fetch of the executable Cargo requested, and a fresh named test from that executable. A library compiled remotely and linked locally proves the library compile, not the test link.
+
 On NativeLink `f22e642f`, two successful cold builds used the **same six-slot worker capacity and SDK image**, with fresh stores for each. These are build times, not times to a test verdict:
 
 | Requested build | Elapsed | Placement |
@@ -192,6 +194,10 @@ Bazel used the documented non-Nix Rust toolchain selection: 213 of 215 targets b
 Clippy and `cargo doc` did not reuse Kiri’s 1.5 GB build export. That repeated work was observed; how much time sharing outputs could save was **not measured**. Clippy and formatting were additional work in the Cargo sequence: Bazel’s stock build did not request those output groups. Adding the build and HTML phase times gives **508.14 s**, but HTML ran after lint, so this is not a measured cold build-plus-docs wall.
 
 **Build, HTML and doctests, without lint or formatting.** One cold observation measured 707.30 s from build start through doctest exit: 487.01 s for the Kiri workspace build, 77.16 s for Cargo HTML across 13 packages and 143.14 s for one joint Cargo doctest command across 12 packages. All three commands exited zero. Of 722 compiler invocations, 252 ran remotely and 470 locally; none of the 179 workspace units ran remotely. There were no cache hits. Selecting the packages together resolved the compile failure seen with `nativelink-metric` in isolation, but Cargo discovered **zero doctests**. This is not a time to passing snippets or to a fresh integration-test verdict.
+
+**How much work could run remotely?** The 252/722 figure measures actual worker execution, not eligibility. To compare coverage with stock Bazel, match Rust products by source, target role, host or target platform, features and effective compiler settings. For each match, record the planner’s decision (eligible, refused with a reason, or unknown) separately from a worker execution or cache hit. Bazel’s 3,022 remote actions include other kinds of work; they are not the denominator for Kiri’s compiler invocations.
+
+For wall time, distinguish two questions: what each tool delivers with its stock settings, and what happens with matched compiler settings and resources. Time through the same verified output. Report cold builds, empty runners with an exact-revision cache, and parent-only edits separately. The 731.7 s and 707.30 s observations above do not establish a matched speed advantage.
 
 To reproduce the command scope on the pinned NativeLink checkout and Rust 1.97.1, start with cold build state, offline dependencies, a fresh `CARGO_TARGET_DIR` and an unused absolute `export_dir`. Run these phases in order without resetting Cargo’s target between HTML and doctests:
 

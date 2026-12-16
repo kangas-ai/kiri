@@ -16,6 +16,8 @@ Maintainers: bump the build contract when compiler invocation semantics, sandbox
 2. Resolve the returned document reference in CAS. Validate the document against the requested recipe, execution identity, inventory and allowed output paths.
 3. Retrieve the selected output blobs, checking sizes and hashes before use. Materialize them in a fresh tree. Export only to a new destination or run the test harnesses there.
 
+If the CLI reports `storage client deadline exceeded`, Kiri stopped waiting for a storage operation. This is not a cache miss. During a restore, Kiri stops before exporting outputs or launching tests. A gRPC deadline status instead appears as `storage DeadlineExceeded`.
+
 The index command is a convention between Kiri clients. **It is not a command to send to a worker.** Another REAPI client using the same store won't automatically get a cache hit for an equivalent Cargo command.
 
 ## Publication order

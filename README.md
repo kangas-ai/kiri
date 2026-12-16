@@ -1,8 +1,8 @@
 # Kiri
 
-Kiri is an experimental Rust build accelerator for Cargo, inspired by [Siso](https://chromium.googlesource.com/build/+/refs/heads/main/siso/README.md). Kiri grew out of experience running remote builds for Chromium.
+Kiri is a Cargo subcommand that lets you reuse Rust build outputs through the [Remote Execution API (REAPI)](https://github.com/bazelbuild/remote-apis). Cargo still resolves your dependencies; there’s no second set of build rules.
 
-Kiri aims to avoid unnecessary compiler work before deciding where to run the rest. Cargo still resolves your dependencies; there’s no second set of build rules. You can start on one machine without a server. With a configured shared cache, a fresh runner can reuse a verified test executable, but it always runs the test again. Sending compiler jobs to remote workers is a separate, experimental feature.
+Inspired by Chromium’s [Siso](https://chromium.googlesource.com/build/+/refs/heads/main/siso/README.md), Kiri checks what it can reuse before deciding where to compile the rest. You can start locally without a server, share verified outputs through a remote cache, or experiment with remote compilation.
 
 ## How it works
 
@@ -10,7 +10,7 @@ Kiri aims to avoid unnecessary compiler work before deciding where to run the re
 
 **Across machines**, a trusted runner can share what it built. Kiri looks up the requested build in an *action cache* (AC). A matching entry tells it which files it needs; the *content-addressable store* (CAS) holds those files by digest. A fresh runner can fetch and verify the test executable, then run it locally. For example, if you need to run a cached test executable, Kiri can fetch it without first downloading every intermediate library from the build.
 
-**For work that still needs compiling**, remote execution (RE) is a separate option we’re developing. The idea is to send a compiler invocation and its inputs to a worker and get the output back through the same cache. Kiri has run a small Rust dependency graph on [remote workers](docs/remote-execution.md). We’re developing support for compiler actions from real Cargo workspaces, starting with a NativeLink integration test. Connecting a cache alone still leaves compilation on your machine.
+**For work that still needs compiling**, Kiri has demonstrated hybrid remote execution on a real Cargo workload. In one [NativeLink build](docs/results.md#remote-execution-which-actions-ran-on-workers), workers ran 252 compiler invocations and the coordinator ran 470 locally. None of the 179 workspace units ran remotely in that trial. The [public RE guide](docs/remote-execution.md) shows what you can reproduce today; the experimental workspace client is not the default build path. Connecting a shared cache alone does not dispatch a compiler.
 
 ## Try it locally on Linux
 
@@ -55,7 +55,7 @@ To use an existing [REAPI](https://github.com/bazelbuild/remote-apis) cache in C
 cargo kiri test --workspace --tests
 ```
 
-The writer compiles and publishes the outputs. The reader looks up the requested build, checks the downloaded files and runs the tests on its own machine. This mode uses the source snapshot selected by the runner’s policy, not whatever happens to be in the current directory. The [shared-cache setup guide](docs/native-buildbarn.md) covers the SDK, server permissions and first build.
+The writer compiles and publishes the outputs. The reader looks up the requested build, checks the downloaded files and runs the tests on its own machine. This mode uses the source snapshot selected by the runner’s policy, not whatever happens to be in the current directory. A read-only hit needs no remote worker. To see whether it helped, time the reader through verified output and report fresh test execution separately; downloaded bytes alone do not tell you how long the runner waited. See the [shared-cache setup guide](docs/native-buildbarn.md) and [restore timing guide](docs/performance.md#time-a-cold-runner-with-a-warm-cache).
 
 ### Workspace mode and unit mode
 
