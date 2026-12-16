@@ -24,6 +24,7 @@ use std::{
     time::Duration,
 };
 
+const SELF_TOOL: &str = "kiri-session-tool-v1";
 const ENDPOINT: &str = "KIRI_TOOL_SESSION_V1";
 const MAX_OFFER: usize = 2 << 20;
 const MAX_REPLY: usize = 8 << 20;
@@ -144,10 +145,33 @@ impl SessionAdapter {
         wrapper_exe: &Path,
         lookup: impl Fn(&Offer) -> Result<Decision> + Send + Sync + 'static,
     ) -> Result<Self> {
+        Self::start_inner(wrapper_exe, false, lookup)
+    }
+
+    /// In an ordinary native CLI session Cargo re-enters this release binary
+    /// under a private invocation name. No executable is looked up on PATH.
+    pub(crate) fn for_current_cli(
+        lookup: impl Fn(&Offer) -> Result<Decision> + Send + Sync + 'static,
+    ) -> Result<Self> {
+        Self::start_inner(&env::current_exe()?, true, lookup)
+    }
+
+    fn start_inner(
+        wrapper_exe: &Path,
+        self_dispatch: bool,
+        lookup: impl Fn(&Offer) -> Result<Decision> + Send + Sync + 'static,
+    ) -> Result<Self> {
         let wrapper = wrapper_exe.canonicalize()?;
         ensure!(wrapper.is_file(), "missing session adapter");
         let dir = tempfile::Builder::new().prefix("kiri-s-").tempdir()?;
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700))?;
+        let wrapper = if self_dispatch {
+            let alias = dir.path().canonicalize()?.join(SELF_TOOL);
+            std::os::unix::fs::symlink(&wrapper, &alias)?;
+            alias
+        } else {
+            wrapper
+        };
         let listener = UnixListener::bind(dir.path().join("tool"))?;
         let stop = Arc::new(AtomicBool::new(false));
         let closing = Arc::clone(&stop);
@@ -266,6 +290,39 @@ fn replay(frames: Vec<(bool, Vec<u8>)>) -> Result<()> {
         w.flush()?;
     }
     Ok(())
+}
+
+/// An ambient endpoint never changes the meaning of an ordinary CLI invocation.
+/// Only re-entry under the exact private alias can attempt the existing handshake.
+/// This is routing, not authority: the broker still decides every tool offer.
+pub(crate) fn self_entry() -> Option<Result<()>> {
+    let alias = PathBuf::from(env::args_os().next()?);
+    if alias.file_name()? != SELF_TOOL {
+        return None;
+    }
+    Some((|| {
+        crate::session::allow_tool_entry()?;
+        let parent = alias.parent().context("missing session directory")?;
+        let dir = parent.symlink_metadata()?;
+        let endpoint = PathBuf::from(env::var_os(ENDPOINT).context("no active tool session")?);
+        ensure!(
+            alias.is_absolute()
+                && dir.is_dir()
+                && dir.uid() == unsafe { libc::geteuid() }
+                && dir.mode() & 0o777 == 0o700
+                && parent.canonicalize()? == parent
+                && alias.read_link()? == env::current_exe()?.canonicalize()?
+                && env::var_os("RUSTC_WRAPPER").as_deref() == Some(alias.as_os_str())
+                && endpoint.file_name() == Some(OsStr::new("tool"))
+                && endpoint
+                    .parent()
+                    .context("missing endpoint directory")?
+                    .canonicalize()?
+                    == parent,
+            "invalid session adapter binding"
+        );
+        wrapper_entry()
+    })())
 }
 
 /// Entry point of the distinct package-provided wrapper, *never* selected by

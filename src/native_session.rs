@@ -80,8 +80,7 @@ pub async fn run(args: &[String], issuer: Option<HostIssuer>) -> Result<bool> {
     // An unsupported offer delegates; a lookup/validation error never delegates.
     let adapter = if can_attach(args, issuer.as_ref())? {
         let actions = SessionActions::new(Policy::LocalOrRestore);
-        let exe = env::current_exe()?.with_file_name("kiri-session-rustc");
-        let adapter = SessionAdapter::start(&exe, move |offer| {
+        let lookup = move |offer: &session_adapter::Offer| {
             if let Some(i) = &issuer {
                 return i.decide(offer);
             }
@@ -89,7 +88,14 @@ pub async fn run(args: &[String], issuer: Option<HostIssuer>) -> Result<bool> {
                 Decision::Local => Ok(session_adapter::Decision::Local),
                 Decision::Installed(never) => match never {},
             }
-        })?;
+        };
+        let adapter = if supplied {
+            // Provisioned hosts separately pin this sibling and their driver.
+            let exe = env::current_exe()?.with_file_name("kiri-session-rustc");
+            SessionAdapter::start(&exe, lookup)?
+        } else {
+            SessionAdapter::for_current_cli(lookup)?
+        };
         adapter.configure(&mut cargo)?;
         Some(adapter)
     } else {

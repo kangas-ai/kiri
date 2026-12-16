@@ -16,28 +16,32 @@ printf '%s\n' '[package]' 'name="entryprobe"' 'version="0.1.0"' 'edition="2021"'
 cat > tests/check.rs <<'RUST'
 #[test]
 fn first_verdict() {
-    // The tools directory has no adapter. Kiri must point stock Cargo at its
-    // actual installed sibling, not a basename found in the checkout or PATH.
+    // The session-local invocation name resolves to the actual installed entry.
     let wrapper = std::path::Path::new(env!("RUSTC_WRAPPER"));
     assert!(wrapper.is_absolute());
-    assert_eq!(wrapper, std::path::Path::new(&std::env::var_os("EXPECTED_WRAPPER").unwrap()));
+    assert_eq!(wrapper.canonicalize().unwrap(), std::path::Path::new(&std::env::var_os("EXPECTED_IMAGE").unwrap()).canonicalize().unwrap());
 }
 #[test] fn second_verdict() { assert_eq!(std::fs::read_to_string("input").unwrap(), "pass"); }
 #[test] fn unselected_canary() { panic!("filters lost"); }
 RUST
 invoke() {
-    expected=$1; shift
+    expected=$1; image=$2; bindir=$3; shift 3
     rc=0
     env -i HOME="$work/home" CARGO_HOME="$work/home/.cargo" TMPDIR="$work/tmp" \
-        LC_ALL=C PATH="$bins:$tools:/usr/bin:/bin" CARGO_NET_OFFLINE=true EXPECTED_WRAPPER="$bins/kiri-session-rustc" \
+        LC_ALL=C PATH="$bindir:$tools:/usr/bin:/bin" CARGO_NET_OFFLINE=true EXPECTED_IMAGE="$image" \
         "$@" --offline --test check -- first_verdict second_verdict > "$work/out" 2> "$work/err" || rc=$?
     if [ "$rc" != "$expected" ]; then cat "$work/out" "$work/err" >&2; return 1; fi
     grep -Fxq 'test first_verdict ... ok' "$work/out"
     grep -Fq '1 filtered out' "$work/out"
     if [ "$rc" -eq 0 ]; then grep -Fxq 'test second_verdict ... ok' "$work/out"; else grep -Fxq 'test second_verdict ... FAILED' "$work/out"; fi
 }
-printf pass > input; invoke 0 "$bins/kiri" test
-printf fail > input; invoke 101 "$tools/cargo" kiri test
-printf pass > input; invoke 0 "$tools/cargo" kiri test
-printf fail > input; invoke 101 "$bins/kiri" test
-printf '%s\n' 'Both installed entries preserved two ordered filters, fresh verdicts, exit 101 and sibling wrapper path.'
+# Exact deployment layout: a directory with only this one release file. Keep the
+# staged bundle completely off PATH, and make both a pass and a failure visible.
+mkdir "$work/one"
+cp "$bins/kiri" "$work/one/kiri"
+printf pass > input; invoke 0 "$work/one/kiri" "$work/one" "$work/one/kiri" test
+printf fail > input; invoke 101 "$work/one/kiri" "$work/one" "$work/one/kiri" test
+printf pass > input; invoke 0 "$bins/cargo-kiri" "$bins" "$tools/cargo" kiri test
+printf fail > input; invoke 101 "$bins/cargo-kiri" "$bins" "$tools/cargo" kiri test
+printf pass > input; invoke 0 "$bins/kiri" "$bins" "$bins/kiri" test
+printf '%s\n' 'Single-file and full installs preserved ordered filters, fresh verdicts, exit 101 and the pinned entry image.'
