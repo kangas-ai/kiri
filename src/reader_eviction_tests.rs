@@ -11,12 +11,7 @@ use tonic::{
     transport::{Certificate, Identity, Server, ServerTlsConfig},
 };
 
-#[allow(dead_code)]
-#[path = "proto.rs"]
-mod p;
-#[path = "remote/unary_fixture.rs"]
-mod unary_fixture;
-use unary_fixture::Unary;
+use crate::{proto as p, remote::unary_fixture::Unary};
 
 #[derive(Default)]
 struct Peer {

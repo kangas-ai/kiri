@@ -6,11 +6,13 @@ Inspired by Chromium’s [Siso](https://chromium.googlesource.com/build/+/refs/h
 
 ## How it works
 
-**On your machine**, Kiri gives Cargo a private directory for its build files. Use the same directory next time and Cargo can pick up where it left off. This is a useful way to keep build files outside a checkout. If your usual `target/` is already warm, there’s little reason to move it for speed alone.
+**On your machine**, `kiri test` and `cargo kiri test` run the workspace-selected Cargo on an unmanaged Linux or macOS checkout. Cargo keeps its usual target directory, filters, and fresh verdicts; installing Kiri alone does not grant shared-cache or worker access. If you want a private build directory outside the checkout, `cargo kiri local` provides one. Reuse the same directory on the next run to benefit from Cargo’s freshness checks.
 
 **Across machines**, a trusted runner can share what it built. Kiri looks up the requested build in an *action cache* (AC). A matching entry tells it which files it needs; the *content-addressable store* (CAS) holds those files by digest. A fresh runner can fetch and verify the test executable, then run it locally. For example, if you need to run a cached test executable, Kiri can fetch it without first downloading every intermediate library from the build.
 
 **For work that still needs compiling**, Kiri has demonstrated hybrid remote execution on a real Cargo workload. In one [NativeLink build](docs/results.md#remote-execution-which-actions-ran-on-workers), workers ran 252 compiler invocations and the coordinator ran 470 locally. None of the 179 workspace units ran remotely in that trial. The [public RE guide](docs/remote-execution.md) shows what you can reproduce today; the experimental workspace client is not the default build path. Connecting a shared cache alone does not dispatch a compiler.
+
+The [intended session architecture](docs/architecture.md#intended-architecture-avoid-the-action-first) distinguishes two ways to avoid a compile: Cargo can recognize an output as fresh and never request the compiler, or Kiri can satisfy a compiler request from a verified result. Neither requires a worker to run. See the [refactor plan](docs/session-refactor.md) for what still needs qualification.
 
 ## Try it locally on Linux
 
@@ -19,7 +21,7 @@ With Rust and a native linker installed, build the Cargo subcommand from this re
 ```sh
 git clone https://github.com/kangas-ai/kiri.git
 cd kiri
-cargo install --locked --path . --bin cargo-kiri
+cargo install --locked --path . --bin kiri --bin cargo-kiri --bin kiri-session-rustc
 ```
 
 For a first run, make a small library and give Kiri a private directory outside the checkout:

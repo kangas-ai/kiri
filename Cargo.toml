@@ -12,6 +12,8 @@ default-run = "cargo-kiri"
 
 [features]
 offline-proof = []
+# A managed runner must never become an unmanaged local session if policy is lost.
+managed-runner = []
 remote-execution = []
 native-wrapper = []
 

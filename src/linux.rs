@@ -22,14 +22,12 @@ use cargo_kiri::remote::Remote;
 #[cfg(feature = "offline-proof")]
 use disk::Remote;
 
-use anyhow::{bail, ensure, Context, Result};
 use cargo::{Built, Launch, Request};
-use cargo_kiri::{Action, Blob, Graph, Manifest, Need, Plan, Work};
+use serde_json::json;
+use std::time::Instant;
 use policy::Policy;
-use serde::{Deserialize, Serialize};
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},

@@ -19,9 +19,7 @@ struct Peer {
     read: Vec<Result<p::Chunk, Status>>,
     ack: i64,
 }
-#[path = "unary_fixture.rs"]
-mod unary_fixture;
-use unary_fixture::Unary;
+use super::unary_fixture::Unary;
 struct ReadParts(Vec<Result<p::Chunk, Status>>, bool);
 impl server::ServerStreamingService<p::Read> for ReadParts {
     type Response = p::Chunk;
