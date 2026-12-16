@@ -1,18 +1,18 @@
 # Kiri
 
-Kiri is a Cargo subcommand that lets you reuse Rust build outputs through the [Remote Execution API (REAPI)](https://github.com/bazelbuild/remote-apis). Cargo still resolves your dependencies; there’s no second set of build rules.
+Kiri lets you reuse Rust build outputs across machines through the [Remote Execution API (REAPI)](https://github.com/bazelbuild/remote-apis). Cargo still resolves your dependencies and decides what needs building. You don’t have to write a second set of build rules.
 
-Inspired by Chromium’s [Siso](https://chromium.googlesource.com/build/+/refs/heads/main/siso/README.md), Kiri checks what it can reuse before deciding where to compile the rest. You can start locally without a server, share verified outputs through a remote cache, or experiment with remote compilation.
+Inspired by Chromium’s [Siso](https://chromium.googlesource.com/build/+/refs/heads/main/siso/README.md), Kiri looks for verified outputs before starting a compiler. You can use it without a server, connect a shared cache, or try remote workers for eligible compiler actions.
 
-## How it works
+## Three ways to use Kiri
 
-**On your machine**, `kiri test` and `cargo kiri test` run the workspace-selected Cargo on an unmanaged Linux or macOS checkout. Cargo keeps its usual target directory, filters, and fresh verdicts; installing Kiri alone does not grant shared-cache or worker access. If you want a private build directory outside the checkout, `cargo kiri local` provides one. Reuse the same directory on the next run to benefit from Cargo’s freshness checks.
+| Setup | How to use it | What happens |
+|---|---|---|
+| **Local cache** | [Keep a private build directory](#using-an-existing-workspace) with `cargo kiri local --cargo-owned`. | Cargo reuses unchanged outputs across edits on your machine. No server needed. |
+| **Shared cache** | Run `cargo kiri test --workspace --tests` on a [configured writer, then a reader](#share-builds-between-runners). | The writer publishes the build. On a hit, the reader verifies the outputs and runs the tests fresh. A read-only miss stops. |
+| **Shared cache + RBE pool** *(experimental)* | On an authorized setup, run the [fixed compiler trial](docs/rustc-execution.md): `kiri-rustc-re execute`, then `kiri-rustc-re expect-cache-hit`. | The first run requests worker execution; a verified client cache hit on the second needs no dispatch. This trial does not build arbitrary workspaces. |
 
-**Across machines**, a trusted runner can share what it built. Kiri looks up the requested build in an *action cache* (AC). A matching entry tells it which files it needs; the *content-addressable store* (CAS) holds those files by digest. A fresh runner can fetch and verify the test executable, then run it locally. For example, if you need to run a cached test executable, Kiri can fetch it without first downloading every intermediate library from the build.
-
-**For work that still needs compiling**, Kiri has demonstrated hybrid remote execution on a real Cargo workload. In one [NativeLink build](docs/results.md#remote-execution-which-actions-ran-on-workers), workers ran 252 compiler invocations and the coordinator ran 470 locally. None of the 179 workspace units ran remotely in that trial. The [public RE guide](docs/remote-execution.md) shows what you can reproduce today; the experimental workspace client is not the default build path. Connecting a shared cache alone does not dispatch a compiler.
-
-The [intended session architecture](docs/architecture.md#intended-architecture-avoid-the-action-first) distinguishes two ways to avoid a compile: Cargo can recognize an output as fresh and never request the compiler, or Kiri can satisfy a compiler request from a verified result. Neither requires a worker to run. See the [refactor plan](docs/session-refactor.md) for what still needs qualification.
+On an unmanaged Linux or macOS checkout, `kiri test` and `cargo kiri test` both run your workspace-selected Cargo. Connecting a cache does not enable workers. See the [architecture diagram](docs/architecture.md#intended-architecture-avoid-the-action-first) and [measured RE results](docs/results.md#remote-execution-which-actions-ran-on-workers).
 
 ## Try it locally on Linux
 
