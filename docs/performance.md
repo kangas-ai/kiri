@@ -4,6 +4,8 @@
 
 Measure the time to the same usable result. A cache lookup, a restored binary, an exported workspace and a completed test run are four different finish lines.
 
+Build Kiri and its timed helpers with `--release --locked` before starting the clock. Record their revision, binary size and digest separately from the workload's Cargo profile, which must stay the same across arms. Preparation hashes the Kiri executable, including in `--kiri-control` runs. Debug builds can establish correctness, but do not use their timings to claim release performance or subtract a modeled hashing cost afterward.
+
 ## Read a receipt
 
 Kiri emits a `KIRI` JSON record. Interpret the fields together:
@@ -20,6 +22,12 @@ Kiri emits a `KIRI` JSON record. Interpret the fields together:
 
 Don't add elapsed milestones together. A final-only fixture hit should require one index lookup and two object reads (document and executable). That count is specific to the fixture, not a guarantee for every workspace or a count of network RPCs.
 
+### Fresh no-run program exports
+
+On a Linux reader's final-key hit, `--no-run --kiri-out` can move a program from invocation-private scratch into unpublished staging. This applies only to a single-link file on the same filesystem; it never consumes a shared CAS file. For a hard-linked source or a cross-filesystem export, Kiri uses an independent clone or streamed copy instead. Kiri still checks the staged program's digest and exact executable mode before publishing the directory. Writer, control and retained-output exports do not use this move path.
+
+To isolate placement and the installed-file digest check, run `cargo test --release --locked --offline --features offline-proof --test offline compare_program_placement -- --exact --ignored --nocapture`. On macOS ARM64 with Rust 1.100.1, three trials per arm with one freshly written 32 MiB file measured 217–222 ms for streamed copy plus verification (64 MiB read, 32 MiB written), versus 99–100 ms for move plus verification (32 MiB read, no payload writes). This is a **component measurement**: it excludes lookup, CAS transfer, publication and test execution. It does not predict whole-command or cross-filesystem savings.
+
 ## Four useful comparisons
 
 1. **Plain Cargo:** run once with an empty target and again with that target retained. Use no compiler wrapper. A retained target is the baseline for local no-op work.
@@ -28,6 +36,12 @@ Don't add elapsed milestones together. A final-only fixture hit should require o
 4. **Kiri with local disk storage:** keep the private store, discard build state and start a fresh process. This tests same-host reuse, not network throughput.
 
 Disable remote execution in both networked arms. Pin the source, toolchain, target, features, profile, jobs, hardware and disk. Compare workspace members, target kinds, features, profiles and runnable outputs before ranking times. If one implementation also restores intermediates, report their cost as part of the end-to-end strategy, not as evidence of a slower transport.
+
+## Match the runner, not just Cargo’s job count
+
+`CARGO_BUILD_JOBS=8` limits Cargo’s job budget; it does not make an uncapped 32-vCPU host equivalent to an 8-vCPU host. Record the machine class, effective CPU and memory limits, disk throughput and competing load. For a build-only baseline, use the same source, logical source and target paths, compiler, linker and profile, then compare the program inventory. Time publication, export and fresh tests separately. If the Kiri arm adds remote workers, disclose their capacity and cost rather than describing the arms as equal compute.
+
+For a fresh-runner measurement, start with an empty local target and say **which revision populated the shared cache**. An exact-revision restore and a first build after a parent-only seed answer different questions. Time to a usable export includes its final verification and installation, not just an index hit or an internal “ready” milestone.
 
 ## Workloads and reporting
 

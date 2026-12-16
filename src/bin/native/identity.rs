@@ -1,6 +1,9 @@
 //! Local identity in the operator-attested, immutable pilot SDK. Do not infer
 //! a compiler identity from `rustc -vV`, a pathname, or an ambient SDK label.
-use super::shape::{self, Call, OUT};
+use super::{
+    shape::{self, Call},
+    OUT,
+};
 use crate::local;
 use anyhow::{ensure, Context, Result};
 use cargo_kiri::Blob;
@@ -53,10 +56,7 @@ fn clean_profile_dir() -> Result<bool> {
         let kind = entry.file_type()?;
         match entry.file_name().to_str() {
             Some("deps" | "build" | "incremental" | "examples" | ".fingerprint")
-                if kind.is_dir() =>
-            {
-                ()
-            }
+                if kind.is_dir() => {}
             Some(".cargo-lock") if kind.is_file() && entry.metadata()?.len() == 0 => (),
             _ => return Ok(false),
         }
@@ -228,11 +228,11 @@ pub(super) fn identify(args: &[String], call: &Call) -> Result<Blob> {
             && (cwd == Path::new("/src") || cwd == pkg),
         "package outside fixture layout"
     );
-    let source = cwd.join(&call.source);
+    let source = cwd.join(call.source);
     ensure!(
         source == pkg.join("src/lib.rs")
             && source.canonicalize()? == source
-            && env.get("CARGO_CRATE_NAME") == Some(&call.name),
+            && env.get("CARGO_CRATE_NAME").map(String::as_str) == Some(call.name),
         "source layout"
     );
     ensure!(

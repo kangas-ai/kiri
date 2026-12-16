@@ -10,6 +10,47 @@ use std::{
 #[path = "common/fixture.rs"]
 mod fixture;
 
+#[cfg(unix)]
+#[path = "../src/local.rs"]
+mod local;
+
+/// Isolate the placement + installed-path digest step; not CAS or publication wall time.
+#[cfg(unix)]
+#[test]
+#[ignore = "manual local export I/O comparison; no SDK or guest required"]
+fn compare_program_placement() -> Result<()> {
+    use cargo_kiri::Blob;
+    use std::time::Instant;
+
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    let bytes = vec![0xa7; 32 << 20];
+    let key = Blob::bytes(&bytes);
+    for consume in [false, true, true, false, false, true] {
+        let src = local::vacant(&root, "program")?;
+        let dest = local::vacant(&root, "staging/program")?;
+        fs::write(&src, &bytes)?;
+        let mut io = local::Io::default();
+        let start = Instant::now();
+        local::place(&src, &dest, &key, consume, !consume, &mut io)?;
+        io.transfer(&mut local::regular(&dest)?, None, &key)?;
+        let elapsed = start.elapsed();
+        eprintln!(
+            "consume={consume} {elapsed:?} {}",
+            serde_json::to_string(&io)?
+        );
+        assert_eq!(io.read_bytes, if consume { key.size } else { key.size * 2 });
+        assert_eq!(io.moved_files, u64::from(consume));
+        assert_eq!(io.written_bytes, io.streamed_copies * key.size);
+        assert_eq!(src.exists(), !consume);
+        if !consume {
+            fs::remove_file(src)?;
+        }
+        fs::remove_file(dest)?;
+    }
+    Ok(())
+}
+
 fn trial(root: &Path, case: &str, role: &str, expected: &str) -> Result<Value> {
     run(root, case, role, expected, false)
 }

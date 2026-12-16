@@ -94,35 +94,19 @@ fn cpu() -> (libc::c_ulong, libc::c_ulong) {
 #[cfg(not(target_os = "linux"))]
 fn cpu() -> () {}
 
-fn member_files(argv: &str, member: &str) -> Option<[String; 3]> {
+fn member_files(argv: &str, member: &str) -> Result<[String; 3], shape::Decline> {
     let mut args = argv.split_terminator('\0');
-    if args.next()? != "/src" || args.next()? != "/opt/rust/bin/rustc" {
-        return None;
+    if args.next() != Some("/src") || args.next() != Some("/opt/rust/bin/rustc") {
+        return Err(shape::Decline::Unsupported);
     }
-    let mut args: Vec<_> = args.map(str::to_owned).collect();
-    // Adapt only the two literal directory options; never rewrite rustc's argv.
-    for i in 1..args.len() {
-        if args[i - 1] == "--out-dir" {
-            if args[i] != DIR {
-                return None;
-            }
-            args[i] = shape::OUT.into();
-        } else if args[i - 1] == "-L" {
-            if args[i] != format!("dependency={DIR}") {
-                return None;
-            }
-            args[i] = format!("dependency={}", shape::OUT);
-        }
-    }
-    let call = shape::call(&args)?;
+    let call = shape::call(args, DIR)?;
     let expected = format!("{member}/src/lib.rs");
-    if call.source.strip_prefix("/src").unwrap_or(&call.source) != Path::new(&expected) {
-        return None;
+    if call.source.strip_prefix("/src").unwrap_or(call.source) != Path::new(&expected)
+        || !call.names[2].starts_with(&format!("lib{}-", call.name))
+    {
+        return Err(shape::Decline::Layout);
     }
-    if !call.names[2].starts_with(&format!("lib{}-", call.name)) {
-        return None;
-    }
-    Some(call.names)
+    Ok(call.names)
 }
 // Positive Rust grammar is the admission proof, not a guess from dep-info.
 // Also reject evidence that the actual compiler observed anything else.
@@ -169,6 +153,7 @@ pub async fn build(
     req: &cargo::Request,
     realm: &Blob,
     source: &Inventory,
+    explain: bool,
 ) -> Result<cargo::Built> {
     // Cargo graph discovery can observe manifests, lock, layout and config. Do
     // not stage a row learned with a different set of targets or build scripts.
@@ -269,6 +254,7 @@ pub async fn build(
     {
         return Ok(built);
     }
+    let mut reported = std::collections::BTreeSet::new();
     for entry in cargo::trace(work, "leaves")?.lines() {
         safe(entry)?;
         let trace = |file: &str| cargo::trace(work, &format!("{entry}/{file}"));
@@ -281,8 +267,14 @@ pub async fn build(
         };
         let Some(key) = keys.get(pkg) else { continue };
         let argv = trace("argv")?;
-        let Some(names) = member_files(&argv, &pkg[5..]) else {
-            continue;
+        let names = match member_files(&argv, &pkg[5..]) {
+            Ok(names) => names,
+            Err(why) => {
+                if explain && reported.insert(why) {
+                    eprintln!("Kiri: not learning path leaf: {why}.");
+                }
+                continue;
+            }
         };
         let mut files = Vec::new();
         for name in &names {
