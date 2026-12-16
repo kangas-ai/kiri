@@ -236,11 +236,13 @@ async fn check_recovery(no_run: bool) -> Result<()> {
         let work = tempfile::tempdir_in(root.path())?;
         let req = request(dest)?;
         let result = prepared_run(
-            Instant::now(),
-            false,
-            &policy,
-            work.path(),
-            &req,
+            Invocation {
+                start: Instant::now(),
+                explain: false,
+                policy: &policy,
+                work: work.path(),
+                req: &req,
+            },
             prepared(),
             &connect,
             async |item, _, work, _| {

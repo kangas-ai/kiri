@@ -388,11 +388,13 @@ async fn linux_run(start: Instant, argv: &[String], args: &[String]) -> Result<b
     let bwrap = Blob::read(File::open("/usr/bin/bwrap")?)?;
     let kernel = fs::read_to_string("/proc/sys/kernel/osrelease")?;
     prepared_run(
-        start,
-        explain,
-        &policy,
-        work,
-        &req,
+        Invocation {
+            start,
+            explain,
+            policy: &policy,
+            work,
+            req: &req,
+        },
         Prepared {
             source,
             driver,
@@ -439,12 +441,22 @@ impl Prepared {
     }
 }
 
-async fn prepared_run(
+struct Invocation<'a> {
     start: Instant,
     explain: bool,
-    policy: &Policy,
-    work: &Path,
-    req: &Request,
+    policy: &'a Policy,
+    work: &'a Path,
+    req: &'a Request,
+}
+
+async fn prepared_run(
+    Invocation {
+        start,
+        explain,
+        policy,
+        work,
+        req,
+    }: Invocation<'_>,
     prepared: Prepared,
     connect: impl AsyncFnOnce() -> Result<Remote>,
     mut run_harness: impl AsyncFnMut(&Launch, &Policy, &Path, &Request) -> Result<bool>,
