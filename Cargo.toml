@@ -62,3 +62,6 @@ tokio = { version = "=1.54.1", features = ["test-util"] }
 hyper = { version = "=1.13.1", features = ["http2", "server"] }
 hyper-util = { version = "=0.1.22", features = ["tokio"] }
 tower = { version = "=0.4.13", features = ["util"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+axum = { version = "=0.7.9", default-features = false }

@@ -387,20 +387,75 @@ async fn linux_run(start: Instant, argv: &[String], args: &[String]) -> Result<b
     let driver = Blob::read(File::open(std::env::current_exe()?)?)?;
     let bwrap = Blob::read(File::open("/usr/bin/bwrap")?)?;
     let kernel = fs::read_to_string("/proc/sys/kernel/osrelease")?;
-    let platform = Blob::of(&(
-        "kiri-cargo-v2",
-        &policy.scope,
-        &policy.sdk_sha256,
-        &policy.commit,
-        policy.epoch,
-        policy.jobs,
-        &policy.generated_dirs,
-        &policy.commit_env,
-        &kernel,
-        &bwrap,
-        &driver,
-    ))?;
-    let input = Blob::of(&(&platform, &source, &req))?;
+    prepared_run(
+        start,
+        explain,
+        &policy,
+        work,
+        &req,
+        Prepared {
+            source,
+            driver,
+            bwrap,
+            kernel,
+        },
+        || policy.remote(),
+        Launch::run,
+    )
+    .await
+}
+
+struct Prepared {
+    source: policy::Inventory,
+    driver: Blob,
+    bwrap: Blob,
+    kernel: String,
+}
+
+impl Prepared {
+    fn plan(&self, policy: &Policy, req: &Request) -> Result<Plan> {
+        let platform = Blob::of(&(
+            "kiri-cargo-v2",
+            &policy.scope,
+            &policy.sdk_sha256,
+            &policy.commit,
+            policy.epoch,
+            policy.jobs,
+            &policy.generated_dirs,
+            &policy.commit_env,
+            &self.kernel,
+            &self.bwrap,
+            &self.driver,
+        ))?;
+        let input = Blob::of(&(&platform, &self.source, req))?;
+        let graph = Graph::from([(
+            ACTION.into(),
+            Action {
+                inputs: input,
+                deps: vec![],
+            },
+        )]);
+        Plan::new(graph, vec![Need::new(ACTION, META)])
+    }
+}
+
+async fn prepared_run(
+    start: Instant,
+    explain: bool,
+    policy: &Policy,
+    work: &Path,
+    req: &Request,
+    prepared: Prepared,
+    connect: impl AsyncFnOnce() -> Result<Remote>,
+    mut run_harness: impl AsyncFnMut(&Launch, &Policy, &Path, &Request) -> Result<bool>,
+) -> Result<bool> {
+    let mut plan = prepared.plan(policy, req)?;
+    let Prepared {
+        source,
+        driver,
+        bwrap,
+        kernel,
+    } = prepared;
     #[cfg(feature = "offline-proof")]
     let contract = if req.op == "build" {
         let files: Vec<_> = source
@@ -418,14 +473,6 @@ async fn linux_run(start: Instant, argv: &[String], args: &[String]) -> Result<b
     };
     #[cfg(not(feature = "offline-proof"))]
     let contract: Option<serde_json::Value> = None;
-    let graph = Graph::from([(
-        ACTION.into(),
-        Action {
-            inputs: input,
-            deps: vec![],
-        },
-    )]);
-    let mut plan = Plan::new(graph, vec![Need::new(ACTION, META)])?;
     let recipe = plan.recipe(ACTION).clone();
     let prep_ms = start.elapsed().as_millis();
     if req.control {
@@ -433,7 +480,7 @@ async fn linux_run(start: Instant, argv: &[String], args: &[String]) -> Result<b
             eprintln!("Kiri: control requested; bypassing the result cache.");
         }
         ensure!(policy.writer(), "reader refuses control compilation");
-        let built = cargo::compile(&policy, work, &req).await?;
+        let built = cargo::compile(policy, work, req).await?;
         let units = built.cargo_units;
         let inventory = Blob::of(&built.inventory)?;
         let passed = !built.control_failed;
@@ -450,7 +497,7 @@ async fn linux_run(start: Instant, argv: &[String], args: &[String]) -> Result<b
         );
         return Ok(passed);
     }
-    let remote = policy.remote().await?;
+    let remote = connect().await?;
     let lookup = Instant::now();
     let hit = remote.lookup(&recipe).await?;
     let lookup_ms = lookup.elapsed().as_millis();
@@ -471,7 +518,7 @@ async fn linux_run(start: Instant, argv: &[String], args: &[String]) -> Result<b
     let (doc, record, compiles, probes) = if let Some(ref digest) = hit {
         let doc: Document =
             serde_json::from_slice(&record(&remote, digest, &manifest_file).await?)?;
-        doc.observe(&req, &mut plan, &policy.generated_dirs)?;
+        doc.observe(req, &mut plan, &policy.generated_dirs)?;
         ensure!(plan.ready(1)?.is_empty(), "unexpected work on hit");
         for message in &doc.meta.diagnostics {
             eprint!("{message}");
@@ -525,8 +572,8 @@ async fn linux_run(start: Instant, argv: &[String], args: &[String]) -> Result<b
                 &bwrap,
                 &driver,
             ))?;
-            units::build(&remote, &policy, work, &req, &source, &unit_platform).await?
-        } else if leaves::enabled(&policy, &req) {
+            units::build(&remote, policy, work, req, &source, &unit_platform).await?
+        } else if leaves::enabled(policy, req) {
             let realm = Blob::of(&(
                 "kiri/ordinary-leaf/1",
                 &policy.scope,
@@ -539,7 +586,7 @@ async fn linux_run(start: Instant, argv: &[String], args: &[String]) -> Result<b
                 &driver,
                 &req,
             ))?;
-            leaves::build(&remote, &policy, work, &req, &realm, &source, explain).await?
+            leaves::build(&remote, policy, work, req, &realm, &source, explain).await?
         } else {
             if req.op == "build" && req.flags == ["--workspace", "--tests", "--profile", "smol"] {
                 eprintln!(
@@ -547,7 +594,7 @@ async fn linux_run(start: Instant, argv: &[String], args: &[String]) -> Result<b
                     json!({"outcome":"whole-cargo", "git":req.git.is_some(), "generated_dirs":!policy.generated_dirs.is_empty(), "subdir":req.cwd != "/src", "restored":0})
                 );
             }
-            cargo::compile(&policy, work, &req).await?
+            cargo::compile(policy, work, req).await?
         };
         leaf_hits = built.leaf_hits;
         unit_reads = built.unit_reads;
@@ -555,7 +602,7 @@ async fn linux_run(start: Instant, argv: &[String], args: &[String]) -> Result<b
         let compiles = built.compiles;
         let probes = built.probes;
         let doc = make_document(work, built, recipe.clone(), execution)?;
-        doc.observe(&req, &mut plan, &policy.generated_dirs)?;
+        doc.observe(req, &mut plan, &policy.generated_dirs)?;
         let mut files: BTreeMap<_, _> = doc
             .payloads()
             .map(|(n, b)| (b.clone(), work.join(n)))
@@ -600,7 +647,7 @@ async fn linux_run(start: Instant, argv: &[String], args: &[String]) -> Result<b
     let mut success = true;
     for launch in &doc.meta.launch {
         launched += 1;
-        if !launch.run(&policy, work, &req).await? {
+        if !run_harness(launch, policy, work, req).await? {
             success = false;
             if !req.no_fail_fast {
                 break;
@@ -649,6 +696,9 @@ async fn linux_run(start: Instant, argv: &[String], args: &[String]) -> Result<b
     );
     Ok(success)
 }
+
+#[cfg(all(test, not(feature = "offline-proof")))]
+mod reader_eviction_tests;
 
 #[cfg(test)]
 mod tests {
