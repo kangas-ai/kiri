@@ -57,6 +57,10 @@ The [sandbox code](../src/policy.rs) currently expects:
 - A read-only SquashFS image mounted at `/opt/gl-hermetic/sdk` with no nested mounts. Inside it, provide Rust under `/opt/rust`, vendored crates under `/opt/vendor`, the system tools and libraries needed to compile and link, and empty `/src`, `/target`, `/tmp`, `/pilot`, `/dev` and `/proc` directories. The vendor fixture requires `itoa` 1.0.19 in the SDK.
 - An independently verified SHA-256 digest for that SDK. Kiri checks the mount layout but doesn't verify that the supplied digest belongs to the mounted image.
 
+**Ubuntu 24.04: `SDK host probe failed`.** If the first bubblewrap error is `bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted`, the sandbox could not bring up its private loopback interface. The cache and fixture tests have not run yet. Check the kernel audit log for an AppArmor denial for `bwrap` at the same time. Use a runner approved for unprivileged user and network namespaces; do not disable AppArmor or the system-wide user-namespace restriction to make the test pass.
+
+In the ARM64 qualification of `configured_source_is_preserved_and_bound`, the stock host refused at this step. On the configured test host, the same release CLI and test executable, without a rebuild, passed the exact test against the same read-only SDK. That result qualifies the cache check on the configured host, not sandbox support on every Ubuntu installation.
+
 With that environment ready, set `KIRI_PROOF_SDK` to the verified digest and run:
 
 ```sh
