@@ -36,7 +36,7 @@ set -eu
 export PATH="$RUST_BIN:/usr/bin:/bin"
 work=$(mktemp -d /var/tmp/kiri-nextest.XXXXXXXX)
 export CARGO_TARGET_DIR="$work/build"
-"$RUST_BIN/cargo" test --locked --offline --features offline-proof --target aarch64-unknown-linux-gnu --bin cargo-kiri nextest::
+"$RUST_BIN/cargo" test --locked --offline --features offline-proof --target aarch64-unknown-linux-gnu --lib nextest::
 "$RUST_BIN/cargo" build --locked --offline --features offline-proof --target aarch64-unknown-linux-gnu --bin cargo-kiri
 KIRI_BIN="$CARGO_TARGET_DIR/aarch64-unknown-linux-gnu/debug/cargo-kiri" \
   python3 -I scripts/check-nextest-export.py "$work/evidence"

@@ -31,7 +31,7 @@ jobs:
       - name: Exercise selectors and build the local CLI
         shell: bash
         run: |
-          cargo test --locked --offline --bin cargo-kiri checkout::selector_tests | tee "$RUNNER_TEMP/selector-tests"
+          cargo test --locked --offline --lib checkout::selector_tests | tee "$RUNNER_TEMP/selector-tests"
           grep -Eq 'test result: ok\. [1-9][0-9]* passed;' "$RUNNER_TEMP/selector-tests"
           cargo build --locked --offline --bin cargo-kiri
       - id: rehearse
