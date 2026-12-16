@@ -47,7 +47,14 @@ fn leaf_admission_does_not_normalize_command_identity() {
         Err(Decline::Unsupported)
     );
     assert_eq!(
-        inspect(&first.replace("/target/smol/deps", "/target/debug/deps")),
+        inspect(&first.replacen("/target/smol/deps", "/target/debug/deps", 1)),
+        Err(Decline::Layout)
+    );
+    assert_eq!(
+        inspect(&first.replace(
+            "dependency=/target/smol/deps",
+            "dependency=/target/debug/deps"
+        )),
         Err(Decline::Layout)
     );
 }

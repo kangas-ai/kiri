@@ -119,7 +119,7 @@ pub(super) enum Decline {
 impl std::fmt::Display for Decline {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::Layout => "unqualified output or dependency directory",
+            Self::Layout => "unsupported source, output, or dependency layout",
             Self::Unsupported => "unsupported compiler option or operand",
             Self::Duplicate => "duplicate compiler option",
             Self::Missing => "missing compiler option or operand",
