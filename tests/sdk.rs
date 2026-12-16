@@ -13,6 +13,7 @@ use std::{
 fn fixture(inputs: &Path) -> Result<()> {
     for name in [
         "linux/usr/bin/sh",
+        "linux/usr/bin/bash",
         "linux/usr/bin/cc",
         "linux/usr/bin/ld",
         "linux/usr/bin/ar",

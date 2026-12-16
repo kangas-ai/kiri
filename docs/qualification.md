@@ -57,6 +57,8 @@ The [sandbox code](../src/policy.rs) currently expects:
 - A read-only SquashFS image mounted at `/opt/gl-hermetic/sdk` with no nested mounts. Inside it, provide Rust under `/opt/rust`, vendored crates under `/opt/vendor`, the system tools and libraries needed to compile and link, and empty `/src`, `/target`, `/tmp`, `/pilot`, `/dev` and `/proc` directories. The vendor fixture requires `itoa` 1.0.19 in the SDK.
 - An independently verified SHA-256 digest for that SDK. Kiri checks the mount layout but doesn't verify that the supplied digest belongs to the mounted image.
 
+For the Rust 1.94 launcher regression, use an SDK with Cargo and rustc 1.94.0 and `/bin/bash`. The `compiler_watch_preserves_cargos_hyphenated_binary_path` test runs a helper using the path Cargo supplied at compile time, both after a build and on a fresh reader hit.
+
 With that environment ready, set `KIRI_PROOF_SDK` to the verified digest and run:
 
 ```sh

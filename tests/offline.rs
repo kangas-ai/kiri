@@ -147,6 +147,72 @@ fn run(root: &Path, case: &str, role: &str, expected: &str, listing: bool) -> Re
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "requires isolated Linux ARM64 runner with the verified pilot SDK mounted"]
+fn compiler_watch_preserves_cargos_hyphenated_binary_path() -> Result<()> {
+    let tmp = tempfile::tempdir_in("/var/tmp")?;
+    let src = tmp.path().join("source");
+    let cache = tmp.path().join("store");
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new().mode(0o700).create(&cache)?;
+    fs::create_dir_all(src.join("src"))?;
+    fs::create_dir(src.join("tests"))?;
+    fs::write(
+        src.join("Cargo.toml"),
+        "[package]\nname='probe-name'\nversion='0.1.0'\nedition='2021'\n",
+    )?;
+    fs::write(
+        src.join("Cargo.lock"),
+        "version = 3\n[[package]]\nname='probe-name'\nversion='0.1.0'\n",
+    )?;
+    fs::write(
+        src.join("src/main.rs"),
+        r#"fn main() { println!("hyphenated helper ran"); }"#,
+    )?;
+    // No runtime lookup: the harness must use the path Cargo supplied to rustc.
+    fs::write(
+        src.join("tests/path.rs"),
+        r#"#[test] fn cargo_binary_path() {
+        let helper = option_env!("CARGO_BIN_EXE_probe-name").expect("Cargo helper path missing at compile time");
+        assert!(option_env!("KIRI_HOST_SENTINEL").is_none());
+        let output = std::process::Command::new(helper).output().expect("launch probe-name");
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"hyphenated helper ran\n");
+    }"#,
+    )?;
+    for role in ["writer", "reader"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_cargo-kiri"))
+            .current_dir("/")
+            .env_clear()
+            .env("KIRI_HOST_SENTINEL", "not-for-the-sdk")
+            .env("KIRI_PROOF_SOURCE", &src)
+            .env("KIRI_PROOF_ROLE", role)
+            .env("KIRI_PROOF_CACHE", &cache)
+            .env("KIRI_PROOF_SDK", std::env::var("KIRI_PROOF_SDK")?)
+            .args(["test", "--test", "path"])
+            .output()?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        ensure!(
+            output.status.success() && stdout.lines().any(|s| s == "test cargo_binary_path ... ok"),
+            "{role}: {stdout}\n{stderr}"
+        );
+        let stats: Value = serde_json::from_str(
+            stderr
+                .lines()
+                .rev()
+                .find_map(|s| s.strip_prefix("KIRI "))
+                .context("missing Kiri metrics")?,
+        )?;
+        ensure!(stats["outcome"] == if role == "writer" { "published" } else { "hit" });
+        if role == "reader" {
+            ensure!(stats["compiles"] == 0 && stats["launched"] == 1);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires isolated Linux ARM64 runner with the verified pilot SDK mounted"]
 fn no_fail_fast_is_a_fresh_harness_policy() -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
 
