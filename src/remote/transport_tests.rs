@@ -19,14 +19,9 @@ struct Peer {
     read: Vec<Result<p::Chunk, Status>>,
     ack: i64,
 }
-struct Unary<F>(F);
-impl<I, O, F: FnMut(I) -> O> server::UnaryService<I> for Unary<F> {
-    type Response = O;
-    type Future = Ready<Result<Response<O>, Status>>;
-    fn call(&mut self, req: Request<I>) -> Self::Future {
-        ready(Ok(Response::new((self.0)(req.into_inner()))))
-    }
-}
+#[path = "unary_fixture.rs"]
+mod unary_fixture;
+use unary_fixture::Unary;
 struct ReadParts(Vec<Result<p::Chunk, Status>>, bool);
 impl server::ServerStreamingService<p::Read> for ReadParts {
     type Response = p::Chunk;
