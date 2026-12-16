@@ -26,6 +26,14 @@ On a retained `test --verbose` request, Kiri prints `Reusing the target director
 
 If the build is slow despite `Fresh`, check whether the time is spent **running tests**, not compiling them. For the distinction between an empty target and a warm one in measured workloads, see the [results](results.md).
 
+## What if I build the same checkout in another directory?
+
+Expect a **safe miss**, not reuse across checkouts. Even with identical sources, a lockfile and the same private Kiri directory, a different canonical checkout path selects a different keyed target. In a native Apple Silicon macOS trial (Rust/Cargo 1.100.1), a dependency-free binary built `cold` and then `retained` with Cargo `Fresh` **in each location**, in both default `local` and `local --cargo-owned` mode. `retained` meant that location's own target, not a result imported from the first checkout.
+
+The path can affect the program itself. After changing the binary in both copies to print `env!("CARGO_MANIFEST_DIR")`, we ran each binary and compared its output to plain Cargo built with an empty target in the same checkout. Both Kiri modes printed the correct local directory in each copy. Default `local` reported `uncached reason=external-input-marker` and compiled on every request. `--cargo-owned` retained each checkout's target, but Cargo recompiled the edit and reported `Fresh` only on the unchanged repeat.
+
+The [configured Linux ARM64 runner](architecture.md) is a different workflow: it exposes the selected snapshot at `/src` and the target at `/target` inside the sandbox. These logical paths do not make a native target portable. This Mac trial did not test a configured shared-cache hit, byte-identical binaries, or two-location behavior on Linux or Windows.
+
 ## What gets reused
 
 * `local cold` creates a private target directory. `local retained` selects an existing directory, **not** a successful action. Cargo still checks its fingerprints and toolchain, decides whether to recompile and executes tests. Look for Cargo's `Fresh` with `--verbose`. There is no serialized success verdict, manifest upload, CAS export or independent reader.
