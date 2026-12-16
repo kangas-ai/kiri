@@ -1,8 +1,8 @@
 # Kiri
 
-Kiri is an experimental Rust build accelerator for Cargo, inspired by [Siso](https://chromium.googlesource.com/build/+/refs/heads/main/siso/README.md). Kiri grew out of experience running remote builds for Chromium.
+Kiri is a Cargo subcommand that lets you reuse Rust build outputs through the [Remote Execution API (REAPI)](https://github.com/bazelbuild/remote-apis). Cargo still resolves your dependencies; there’s no second set of build rules.
 
-Kiri aims to avoid unnecessary compiler work before deciding where to run the rest. Cargo still resolves your dependencies; there’s no second set of build rules. You can start on one machine without a server. With a configured shared cache, a fresh runner can reuse a verified test executable, but it always runs the test again. Sending compiler jobs to remote workers is a separate, experimental feature.
+Inspired by Chromium’s [Siso](https://chromium.googlesource.com/build/+/refs/heads/main/siso/README.md), Kiri checks what it can reuse before deciding where to compile the rest. You can start locally without a server, share verified outputs through a remote cache, or experiment with remote compilation.
 
 ## How it works
 
@@ -55,7 +55,7 @@ To use an existing [REAPI](https://github.com/bazelbuild/remote-apis) cache in C
 cargo kiri test --workspace --tests
 ```
 
-The writer compiles and publishes the outputs. The reader looks up the requested build, checks the downloaded files and runs the tests on its own machine. This mode uses the source snapshot selected by the runner’s policy, not whatever happens to be in the current directory. The [shared-cache setup guide](docs/native-buildbarn.md) covers the SDK, server permissions and first build.
+The writer compiles and publishes the outputs. The reader looks up the requested build, checks the downloaded files and runs the tests on its own machine. This mode uses the source snapshot selected by the runner’s policy, not whatever happens to be in the current directory. A read-only hit needs no remote worker. To see whether it helped, time the reader through verified output and report fresh test execution separately; downloaded bytes alone do not tell you how long the runner waited. See the [shared-cache setup guide](docs/native-buildbarn.md) and [restore timing guide](docs/performance.md#time-a-cold-runner-with-a-warm-cache).
 
 ### Workspace mode and unit mode
 

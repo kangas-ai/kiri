@@ -171,6 +171,8 @@ Each cell is one build on Linux ARM64 with Rust 1.94.0 and an empty target direc
 
 ## Remote execution: which actions ran on workers?
 
+**What you can reproduce today:** the public [remote execution guide](remote-execution.md) describes the supported experiment. The workspace measurements below used experimental clients. A verified shared-cache download, a compiler command replayed locally in an isolated SDK, and an uncached worker execution are three different results. For a workspace test link, require a worker execution record, a verified fetch of the executable Cargo requested, and a fresh named test from that executable. A library compiled remotely and linked locally proves the library compile, not the test link.
+
 On NativeLink `f22e642f`, two successful cold builds used the **same six-slot worker capacity and SDK image**, with fresh stores for each. These are build times, not times to a test verdict:
 
 | Requested build | Elapsed | Placement |
