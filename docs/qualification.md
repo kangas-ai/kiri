@@ -8,7 +8,11 @@ The Windows probe targets a standard (non-elevated) user, native x64 MSVC Rust t
 
 The [acceptance script](../scripts/check-native-windows.ps1) first links and runs a test with plain Cargo under the standard account. This is a control, not a Kiri pass: qualification requires the subsequent Kiri cold, retained, edit, and refusal checks to complete.
 
-With the [pinned toolchain](../rust-toolchain.toml), the [two-member workspace probe](../scripts/check-windows-member-edit.ps1) keeps the same private `--cargo-owned` target throughout. Editing a dependency’s compile-time input recompiles both crates and makes `matches_runtime` fail with exit 101. Editing only its runtime expectation then makes the test pass with both crates `Fresh`. Each verdict is compared with plain Cargo using a new target. This checks native retained-target behavior, not restoration on an empty runner.
+## Packaged workspace edits on Apple Silicon and Windows x64 MSVC
+
+Both native jobs run the same [two-member workspace probe](../scripts/native-member-edit.rs) with the [pinned toolchain](../rust-toolchain.toml). Valid builds keep the same private `--cargo-owned` target. Editing a dependency’s compile-time input recompiles both crates and makes `matches_runtime` fail with exit 101. Editing only its runtime expectation then makes the test pass with both crates `Fresh`. Each verdict is compared with plain Cargo using a new target.
+
+After a passing build, the probe renames the member directory without changing either manifest. Plain Cargo must report the missing member manifest (101); Kiri must refuse unavailable locked workspace metadata (1) before selecting any target. Neither may run the old test. Renaming the directory back must let the named test run and pass on the original retained target. This checks native retained-target behavior, not restoration on an empty runner.
 
 ## Regular CI checks (no SDK or credentials)
 

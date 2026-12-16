@@ -27,7 +27,7 @@ $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid, 'Ful
 $cache = "$base\private cache"
 $project = "$base\workspace edit"
 function Put($name, $value) { [IO.File]::WriteAllText($name, $value) }
-function Probe([string]$store, [string[]]$options, [int]$code, [string[]]$required, [switch]$Refusal, [switch]$PassThru) {
+function Probe([string]$store, [string[]]$options, [int]$code, [string[]]$required, [switch]$Refusal) {
     $PSNativeCommandUseErrorActionPreference = $false
     $mode = @()
     if ($CargoOwned) { $mode = @('--cargo-owned') }
@@ -39,7 +39,6 @@ function Probe([string]$store, [string[]]$options, [int]$code, [string[]]$requir
         if (!$actual -or $log -match '(?m)^KIRI local .*target=') { throw 'expected refusal before target selection' }
     } elseif ($actual -ne $code) { throw "expected exit $code; got $actual" }
     foreach ($pattern in $required) { if ($log -notmatch $pattern) { throw "missing $pattern" } }
-    if ($PassThru) { return $log }
 }
 try {
     if (!$Consumer) {
@@ -72,7 +71,7 @@ try {
             $stderr = "$base\child.stderr"
             $childArgs = @('-NoProfile','-NonInteractive','-File',"$stage\probe.ps1",'-Consumer')
             if ($CargoOwned) {
-                Copy-Item "$PSScriptRoot\check-windows-member-edit.ps1" $stage
+                & "$bin/rustc.exe" --edition=2021 "$PSScriptRoot\native-member-edit.rs" -o "$stage\member-edit.exe"
                 $childArgs += '-CargoOwned'
             }
             $p = Start-Process $pwsh -WorkingDirectory $stage -ArgumentList $childArgs -Credential $cred -LoadUserProfile -UseNewEnvironment -RedirectStandardOutput $stdout -RedirectStandardError $stderr -Wait -PassThru
@@ -95,7 +94,7 @@ try {
     Set-Location $project
     if ($CargoOwned) {
         $opts = @('test','-p','app','--test','contract','--verbose')
-        & "$PSScriptRoot\check-windows-member-edit.ps1"
+        & "$PSScriptRoot\member-edit.exe" $cache $base
     } else {
         Put "$project\Cargo.toml" "[package]`nname='winprobe'`nversion='0.1.0'`nedition='2021'`n"
         $test = '#[test] fn runtime_input() { assert_eq!(std::fs::read_to_string("input").unwrap(), "pass"); }'
