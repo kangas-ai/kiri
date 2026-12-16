@@ -317,6 +317,16 @@ fn no_fail_fast_is_a_fresh_harness_policy() -> Result<()> {
 #[test]
 #[ignore = "requires isolated Linux ARM64 runner with the verified pilot SDK mounted"]
 fn no_run_exports_test_programs_on_publish_and_hit() -> Result<()> {
+    check_no_run_handoff(env!("CARGO_BIN_EXE_cargo-kiri"))
+}
+
+#[test]
+#[ignore = "requires isolated Linux ARM64 runner with the verified pilot SDK mounted"]
+fn standalone_reader_refuses_partial_export() -> Result<()> {
+    check_no_run_handoff(option_env!("CARGO_BIN_EXE_kiri").context("standalone binary not built")?)
+}
+
+fn check_no_run_handoff(client: &str) -> Result<()> {
     use sha2::{Digest, Sha256};
     use std::{collections::BTreeSet, os::unix::fs::PermissionsExt, path::Component};
 
@@ -341,7 +351,7 @@ fn no_run_exports_test_programs_on_publish_and_hit() -> Result<()> {
     fs::write(&integration, "#[test] fn never_run() { panic!() }\n")?;
 
     let run = |role: &str, dest: &Path| -> Result<_> {
-        let output = Command::new(env!("CARGO_BIN_EXE_cargo-kiri"))
+        let output = Command::new(client)
             .current_dir("/")
             .env_clear()
             .env("KIRI_PROOF_SOURCE", &src)
@@ -444,6 +454,34 @@ fn no_run_exports_test_programs_on_publish_and_hit() -> Result<()> {
             published = Some(doc);
         }
     }
+
+    // A hit followed by a missing blob must not become a clean build or
+    // replace an existing verified export. Only mutate this test's private store.
+    let inventory = published.context("writer inventory absent")?;
+    let member = inventory["meta"]["test_programs"][0]["path"]
+        .as_str()
+        .context("missing test executable path")?;
+    let digest = inventory["manifest"]["outputs"][member]["hash"]
+        .as_str()
+        .context("missing test executable digest")?;
+    ensure!(digest.len() == 64 && digest.bytes().all(|c| c.is_ascii_hexdigit()));
+    let prior = root.join("reader").join(member);
+    let blob = store.join(digest);
+    let bytes = fs::read(&blob)?;
+    fs::remove_file(&blob)?;
+    let partial = root.join("partial");
+    let (rc, report, _) = run("reader", &partial)?;
+    ensure!(rc.code() == Some(1) && report["outcome"] == "failed");
+    ensure!(
+        report["reason"]
+            .as_str()
+            .context("missing refusal reason")?
+            != "reader-cache-miss"
+    );
+    ensure!(!partial.try_exists()? && !blob.try_exists()? && fs::read(prior)? == bytes);
+    fs::write(blob, bytes)?;
+    let (rc, report, _) = run("reader", &partial)?;
+    ensure!(rc.success() && report["outcome"] == "hit" && report["launched"] == 0);
 
     fs::write(
         integration,

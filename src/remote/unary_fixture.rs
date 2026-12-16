@@ -1,7 +1,7 @@
 use std::future::{ready, Ready};
 use tonic::{server, Request, Response, Status};
 
-pub(super) struct Unary<F>(pub(super) F);
+pub(crate) struct Unary<F>(pub(crate) F);
 impl<I, O, F: FnMut(I) -> O> server::UnaryService<I> for Unary<F> {
     type Response = O;
     type Future = Ready<Result<Response<O>, Status>>;

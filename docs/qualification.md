@@ -2,6 +2,14 @@
 
 You can build Kiri and run its regular tests with Cargo. You don't need a cloud account, a cache server or access to private infrastructure.
 
+## Session qualification: what the tests establish
+
+- **Installed commands (macOS, stock Cargo 1.94):** `kiri test` and `cargo kiri test` preserved filters, fresh named verdicts and failure exit 101. Cancellation stopped the harness and its sleeping child. Switching complete installations A → B → A kept the helper paired with its client and ran a fresh check each time. This tests local binary rollback, not deployment authorization.
+- **Verified outputs (Linux):** staging a verified file is not enough to tell Cargo it is ready. The target-view fixture checks that the consumer reads the verified bytes at the original path while siblings can write unrelated outputs. Helper loss or explicit revocation invalidates the view. Shutdown must keep it mounted until live consumers in Cargo’s process group have stopped; this is not containment for processes that deliberately detach.
+- **Limits:** a development harness that supplies a trusted issuer does not qualify an ordinary installed CLI for a shared runner. Check that the installed entry point selects the authorized helper, restores from a parent-only store, rebuilds changed inputs, and handles cancellation through the fresh verdict before enabling it for a job.
+
+See the [session fixture](../tests/fixtures/session/README.md) for reproduction and the [architecture diagram](architecture.md#intended-architecture-avoid-the-action-first) for where each check applies.
+
 ## Windows local-mode qualification
 
 The Windows probe targets a standard (non-elevated) user, native x64 MSVC Rust tools, a machine-installed Visual C++ toolchain and Windows SDK, and a private local NTFS cache. It does not cover developer-shell-only toolchains, caller-supplied linker search directories, or cross compilation. Kiri clears the child environment and supplies machine folder locations for Visual Studio discovery, not the caller's full `PATH` or `LIB`.

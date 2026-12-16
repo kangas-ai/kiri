@@ -20,7 +20,8 @@ use platform::*;
 pub(crate) fn allow_checkout() -> Result<()> {
     unprivileged()?;
     ensure!(
-        !cfg!(feature = "offline-proof") && env::var_os("KIRI_PROOF_ROLE").is_none(),
+        !cfg!(any(feature = "offline-proof", feature = "managed-runner"))
+            && env::var_os("KIRI_PROOF_ROLE").is_none(),
         "proof roles cannot use local mode"
     );
     #[cfg(unix)]

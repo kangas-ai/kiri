@@ -1,15 +1,27 @@
-//! Demand-driven planning without I/O.
+#![recursion_limit = "256"]
+//! Cargo-native build planning, session dispatch and verified result storage.
 //!
 //! [`Plan::new`] computes recipe identities bottom-up. [`Plan::ready`] then
 //! asks for work top-down: a final hit never requests intermediate products.
 //! Feed each result to [`Plan::observe`] before requesting the next wave.
 //! The caller verifies payloads and executes tests; a manifest is not a verdict.
+extern crate self as cargo_kiri;
+
+mod checkout;
+pub mod session;
+#[cfg(target_os = "linux")]
+include!("linux.rs");
+
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 
+pub mod session_action;
+
+#[cfg(target_os = "linux")]
+pub mod artifacts;
 #[cfg(target_os = "linux")]
 pub mod auth;
 #[cfg(all(
@@ -19,9 +31,17 @@ pub mod auth;
 ))]
 pub mod execution;
 #[cfg(target_os = "linux")]
+pub mod native_session;
+#[cfg(target_os = "linux")]
 mod proto;
 #[cfg(target_os = "linux")]
 pub mod remote;
+#[cfg(unix)]
+pub mod session_adapter;
+#[cfg(target_os = "linux")]
+pub mod session_issuer;
+#[cfg(target_os = "linux")]
+pub mod session_store;
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

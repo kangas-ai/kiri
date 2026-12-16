@@ -6,12 +6,38 @@ Kiri separates **producing the programs** from **running them**. It can reuse th
 
 The [SDK](sdk.md) supplies the compiler, linker and system libraries. Its identity matters even when the source and `Cargo.lock` are unchanged.
 
+## Who owns the build session?
+
+In the intended design, `kiri test` is the process the caller starts and waits for. Kiri launches the workspace-selected Cargo **once**, with its compiler wrapper already configured. This is the actual build, not a preliminary planning command.
+
+```text
+Caller
+  └─ kiri test …                 Owns the session and waits for the verdict
+       └─ stock cargo test …     Resolves packages and schedules the build
+            │
+            ├─ Cargo finds A fresh → no compiler request for A
+            │
+            ├─ Cargo requests a compile → wrapper asks the parent Kiri session
+            │                              ├─ Verified hit: supply outputs
+            │                              ├─ Eligible miss: execute and verify
+            │                              └─ Unsupported: run locally if allowed
+            │
+            ├─ Cargo schedules B, which needs A
+            │    └─ For a session-supplied A, deliver that exact artifact:
+            │       a stable file for a local tool, a CAS digest for a worker
+            │
+            └─ Cargo runs the selected tests with this invocation’s inputs
+                 └─ Kiri returns the verdict to the caller
+```
+
+The wrapper does not start another Cargo build. Requests from different compilers reach the same session, so a consumer need not rediscover its producer’s output in a changing target directory. `RUSTC_WRAPPER` covers compiler requests; linkers and generators are separate actions only when Kiri can capture them independently. See the [refactor plan](session-refactor.md) for qualification gates.
+
 ## Intended architecture: avoid the action first
 
 Like Siso with Ninja, Kiri starts with the requested output. Cargo still decides which units are fresh. On a fresh runner after an edit, the parent build is a place to look for reusable products, not proof that they are valid.
 
 ```text
-Caller requests a test build
+kiri test …  (or cargo kiri test …)
   │
   ▼
 Parent Kiri session: load policy; ask what outputs the caller needs.
@@ -56,7 +82,7 @@ Parent Kiri session: load policy; ask what outputs the caller needs.
 
 There are two distinct ways to avoid execution: Cargo can recognize a verified product as fresh and never request a tool, or the tool can be requested and satisfied by an Action Cache hit. Neither is a worker execution. Only materialize bytes where the consumer needs them. For tests, measure through the fresh verdict, not just delivery of the executable.
 
-This is the intended session flow, not a description of the current default `cargo kiri` build path. In particular, a cache connection does not install a compiler wrapper or enable worker dispatch. A strict read-only client stops on a final-result miss; it does not fall through to execution. See [measured results](results.md) and [remote execution support](remote-execution.md) for what has been demonstrated.
+This diagram describes the design. On an unmanaged Unix checkout, the installed CLI delegates unqualified actions to stock Cargo. A cache connection does not authorize writer or worker execution. A strict read-only client stops on a final-result miss. See [measured results](results.md) and [remote execution support](remote-execution.md) for what has been demonstrated.
 
 ## Follow one invocation
 

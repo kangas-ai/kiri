@@ -31,7 +31,7 @@ Add `"test_cache":{"version":1,"sha256":"<64 lowercase hex digits>"}` to the ope
 On a qualified, unprivileged Linux ARM64 runner, with the locked dependencies already available, run:
 
 ```sh
-cargo test --locked --offline --bin cargo-kiri test_cache::tests
+cargo test --locked --offline --lib test_cache::tests
 cargo build --locked --offline --features offline-proof --bin cargo-kiri
 ```
 

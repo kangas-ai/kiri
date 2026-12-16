@@ -47,6 +47,10 @@ cd "$work"
 isolated cargo install --locked --offline --path "$source_dir" --root "$work/install" \
     --target-dir "$work/install-target"
 
+# Exercise the packaged standalone entry, Cargo subcommand and sibling wrapper,
+# not executables found in a developer checkout or pre-existing install.
+sh "$source_dir/scripts/check-session-frontdoors.sh" "$work/install/bin" "$work/tools"
+
 binpath=$work/install/bin:$binpath
 cargo_home=$work/consumer-home
 cd "$work/project"

@@ -14,7 +14,11 @@ CARGO_HOME=/absolute/path/to/prefetched-cargo-home \
 
 The script packages the clean checkout with `cargo package --locked --offline`. Instead of Cargo's in-place package verification, it unpacks the resulting `.crate`, requires its `Cargo.lock`, and runs `cargo install --locked --offline --path` against that directory, with a separate install root and empty build target. The build receives a private home and a copy of the registry index and crate archives, not the operator's Cargo configuration or installed programs. The consumer gets another empty Cargo home. Its PATH contains only the installation, host Rust tools and system bins, not checkout tools.
 
-Acceptance requires all three independent `cargo kiri local` invocations in a new dependency-free project:
+The staged default install contains `kiri`, `cargo-kiri`, and `kiri-session-rustc`. The [front-door probe](../scripts/check-session-frontdoors.sh) checks both entry points against stock Cargo: ordered filters, fresh passing and failing tests, exit 101, and use of the installed sibling wrapper. An unmanaged native invocation does not acquire remote or writer authority simply by installing these binaries.
+
+For a managed Linux runner, build and pin the `managed-runner` feature rather than relying on the presence of configuration files to distinguish it from a developer checkout. This compile-time choice prevents missing or unreadable policy from switching a managed job to native execution. Replacing a managed installation with an unmanaged developer package is not a supported upgrade or rollback.
+
+Acceptance also requires all three independent `cargo kiri local` invocations in a new dependency-free project:
 
 | Runtime file | Target selection | Required test evidence |
 | --- | --- | --- |
