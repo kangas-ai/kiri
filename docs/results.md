@@ -195,6 +195,10 @@ Clippy and `cargo doc` did not reuse Kiri’s 1.5 GB build export. That repeated
 
 **Build, HTML and doctests, without lint or formatting.** One cold observation measured 707.30 s from build start through doctest exit: 487.01 s for the Kiri workspace build, 77.16 s for Cargo HTML across 13 packages and 143.14 s for one joint Cargo doctest command across 12 packages. All three commands exited zero. Of 722 compiler invocations, 252 ran remotely and 470 locally; none of the 179 workspace units ran remotely. There were no cache hits. Selecting the packages together resolved the compile failure seen with `nativelink-metric` in isolation, but Cargo discovered **zero doctests**. This is not a time to passing snippets or to a fresh integration-test verdict.
 
+**How much work could run remotely?** The 252/722 figure measures actual worker execution, not eligibility. To compare coverage with stock Bazel, match Rust products by source, target role, host or target platform, features and effective compiler settings. For each match, record the planner’s decision (eligible, refused with a reason, or unknown) separately from a worker execution or cache hit. Bazel’s 3,022 remote actions include other kinds of work; they are not the denominator for Kiri’s compiler invocations.
+
+For wall time, distinguish two questions: what each tool delivers with its stock settings, and what happens with matched compiler settings and resources. Time through the same verified output. Report cold builds, empty runners with an exact-revision cache, and parent-only edits separately. The 731.7 s and 707.30 s observations above do not establish a matched speed advantage.
+
 To reproduce the command scope on the pinned NativeLink checkout and Rust 1.97.1, start with cold build state, offline dependencies, a fresh `CARGO_TARGET_DIR` and an unused absolute `export_dir`. Run these phases in order without resetting Cargo’s target between HTML and doctests:
 
 ```bash

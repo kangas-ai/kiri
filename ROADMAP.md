@@ -1,6 +1,8 @@
 # Kiri roadmap
 
-The first 1.0 milestone is an ordinary edit: start with only the parent revision cached and an empty target, reuse verified unchanged compiler outputs, rebuild affected units, and reach the same fresh test verdict as plain Cargo. Measure time through that verdict against both clean Cargo and a retained target. Remote execution is secondary; cross-compilation is a post-1.0 goal.
+The first 1.0 milestone is an ordinary edit: start with only the parent revision cached and an empty target, reuse verified unchanged compiler outputs, rebuild affected units, and reach the same fresh test verdict as plain Cargo. Measure time through that verdict against both clean Cargo and a retained target. Cross-compilation is a post-1.0 goal.
+
+A second 1.0 release criterion is a **substantial, repeatable wall-time win over stock Bazel** on representative Rust workspace builds using NativeLink, at matched worker capacity. The engineering target is **2× as fast** (at most half Bazel’s time to the same usable artifact); this is a target, not a result. Report cold, exact-revision restore into an empty runner, and parent-only edit separately. Match the requested products, compiler configuration and correctness checks, disclose all local work, and keep plain Cargo as an independent control. Neither a favorable single-product pilot nor the existing unmatched whole-workspace times clear this gate.
 
 ## Compatibility today
 
