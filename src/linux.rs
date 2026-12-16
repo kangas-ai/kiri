@@ -243,15 +243,28 @@ fn make_document(work: &Path, built: Built, recipe: Blob, execution: Blob) -> Re
 }
 
 fn export(work: &Path, dest: &Path, document: &Document) -> Result<local::Io> {
-    Ok(export_tree(work, dest, document, None)?.0)
+    Ok(export_tree(work, dest, document, ExportMode::Copy)?.0)
+}
+
+enum ExportMode<'a> {
+    Copy,
+    ConsumePrivatePrograms,
+    Retain(&'a Blob),
 }
 
 fn export_tree(
     work: &Path,
     dest: &Path,
     document: &Document,
-    retain: Option<&Blob>,
+    mode: ExportMode<'_>,
 ) -> Result<(local::Io, Option<String>)> {
+    let retain = match mode {
+        ExportMode::Retain(record) => Some(record),
+        _ => None,
+    };
+    if matches!(mode, ExportMode::ConsumePrivatePrograms) {
+        cargo::validate_programs(&document.meta.test_programs, &document.meta.executable)?;
+    }
     ensure!(
         dest.is_absolute()
             && dest
@@ -269,7 +282,10 @@ fn export_tree(
     for (name, blob) in document.payloads() {
         let path = local::vacant(tmp.path(), name)?;
         let src = cargo::confined(work, name)?;
-        local::place(&src, &path, blob, false, true, &mut io)?;
+        // These private no-run programs are reopened and verified below, before publication.
+        let consume = matches!(mode, ExportMode::ConsumePrivatePrograms)
+            && document.meta.executable.contains(name);
+        local::place(&src, &path, blob, consume, !consume, &mut io)?;
         let mode = if document.meta.executable.contains(name) {
             0o755
         } else {
@@ -592,13 +608,20 @@ async fn linux_run(start: Instant, argv: &[String], args: &[String]) -> Result<b
         }
     }
     let (export_io, receipt) = if let Some(warm::Output::Create(dest)) = &req.warm {
-        let (io, token) = export_tree(work, dest, &doc, Some(&record))?;
+        let (io, token) = export_tree(work, dest, &doc, ExportMode::Retain(&record))?;
         (Some(io), token)
     } else {
         (
             req.output
                 .as_ref()
-                .map(|dest| export(work, dest, &doc))
+                .map(|dest| {
+                    if req.no_run && hit.is_some() && !policy.writer() {
+                        export_tree(work, dest, &doc, ExportMode::ConsumePrivatePrograms)
+                            .map(|(io, _)| io)
+                    } else {
+                        export(work, dest, &doc)
+                    }
+                })
                 .transpose()?,
             None,
         )
