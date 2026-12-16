@@ -5,7 +5,7 @@
 | Editing locally with an intact `target/` | Retained Cargo, not a clean rebuild | On ripgrep, plain Cargo reached the same verdict 0.4–0.7 s sooner on edits. Kiri avoided no additional compilations. |
 | Cold CI: no target, no build results | Plain Cargo with an empty target | On NativeLink’s 14 `error_tests`, uncached Kiri added 1.8 s on the parent and 1.5 s on the edit (median paired overhead). Budget publication separately if seeding readers. |
 | Fresh reader, **same revision** already published | Clean Cargo for a rebuild; independent Kiri reader for a restore | Kiri restored NativeLink’s test programs in 9.3 s with zero compiles. Fresh execution took **another 43.9 s**. On ripgrep, restore **and** fresh execution took 1.51 s. |
-| Fresh runner **after an edit**, only parent published | Clean Cargo on the edit; retained Cargo is local-loop context | NativeLink rebuilt all 717 units. On ripgrep, a private-disk reader installed one parent `cfg-if` unit for integration and none for `ignore`. Both suites still took longer than the clean and retained Cargo controls. |
+| Fresh runner **after an edit**, only parent published | Clean Cargo on the edit; retained Cargo is local-loop context | NativeLink rebuilt all 717 units. On ripgrep, the release-build reader restored a different parent `regex-syntax` variant for each suite. Both reader times were close to clean Cargo in one trial; retaining a target was faster for both. |
 
 These are workload results, not release-wide speed ratios. The storage trials below compiled locally; only the [remote execution trials](#remote-execution-which-actions-ran-on-workers) placed compiler work on workers.
 
@@ -18,7 +18,7 @@ These are workload results, not release-wide speed ratios. The storage trials be
 | Compiler work | Compiled `cfg-if` and the app | Verified and restored the parent’s `cfg-if` products; compiled only the app |
 | Fresh `parent_value` test | Passed | Failed with exit 101, as it did under clean Cargo |
 
-The reader read 15,271 bytes from local storage, uploaded nothing and made no network calls. This proves reuse of one real compiler output set, not a network-cache speedup or general registry coverage. On ripgrep, restoring that dependency also avoided one compilation, but the lookup and build together took longer than plain Cargo. Prefer retained Cargo as the baseline when a developer already has a warm target.
+The reader read 15,271 bytes from local storage, uploaded nothing and made no network calls. This proves reuse of one real compiler output set, not a network-cache speedup or general registry coverage. The release-build ripgrep comparison below measures whether avoiding additional compilations shortened the wait for fresh tests. Prefer retained Cargo as the baseline when a developer already has a warm target.
 
 ## ripgrep: local edits and empty runners
 
@@ -37,14 +37,20 @@ All 603 named outcomes matched plain Cargo. Only `feature::f1404_nothing_searche
 
 ### First edit with only the parent on private disk
 
-On ripgrep `3e85c6c1` with Kiri `9eee0a9f` and Rust 1.100.1 (Linux ARM64), the reader started with an empty target after a CLI warning edit. For the first time on this workload, the integration run verified **and installed** a `cfg-if` unit from the parent: the installed key matched the parent manifest’s `.rlib`, `.rmeta` and dep-info. That avoided one compile, not a rebuild of the suite. The `ignore` run installed nothing.
+After a CLI warning edit on ripgrep `3e85c6c1`, a release build of Kiri `45c9fce1` ran the same two suites with and without reuse of `regex-syntax` (Linux ARM64, Rust 1.100.1, dev profile, three jobs). Each arm seeded its own private disk store on the parent. The edited reader started with an empty target. A declined both `regex-syntax` variants; B verified and installed the distinct parent variant for each suite. Both arms also installed `cfg-if` for integration.
 
-| Edited suite | Kiri reader | Clean Cargo control (`--kiri-control`) | Plain Cargo, retained target |
-|---|---:|---:|---:|
-| `-p ripgrep --test integration` (386 cases) | 35.42 s / 61 compiles | 31.86 s / 62 | 3.59 s / 2 |
-| `-p ignore --lib` (217 cases) | 14.23 s / 17 compiles | 12.35 s / 17 | 0.072 s / 0 |
+| Edited suite | Arm | Kiri reader | Clean Cargo control (`--kiri-control`) | Plain Cargo, retained target | Reader installs | Parent-store bytes read |
+|---|---|---:|---:|---:|---:|---:|
+| `ripgrep` integration (386 cases) | A | 14.58 s / 61 | 14.22 s / 62 | 3.68 s / 2 | 1 | 15,419 |
+| | B | 13.38 s / 60 | 13.96 s / 62 | 3.58 s / 2 | 2 | 19,487,708 |
+| `ignore` library (217 cases) | A | 5.09 s / 17 | 5.29 s / 17 | 0.07 s / 0 | 0 | 0 |
+| | B | 5.00 s / 16 | 5.07 s / 17 | 0.07 s / 0 | 1 | 12,367,789 |
 
-Each cell is one command timed through fresh tests, excluding parent setup and the separate CLI checks. All 603 named outcomes matched across the three edited arms: only `feature::f1404_nothing_searched_warning` failed, as intended. The edited `rg` emitted the same warning on stderr, no stdout and exit status 2 in all three arms; its type list and search output also matched. **Neither suite was faster than either baseline.** This was local storage, not a shared-cache transfer or an exact-revision restore.
+Times are **child-command wall through fresh tests / compiler calls**, one observation per cell. They exclude parent priming, gate setup and separate CLI checks. The integration reader and clean counts include four capability probes. The readers uploaded nothing and made no RPCs. B’s additional installs also cost the writer storage: parent publication grew from 75.4 to 94.8 MB for integration and from 29.7 to 42.1 MB for `ignore`.
+
+All 603 named outcomes matched across readers and both Cargo controls in A and B. Only `feature::f1404_nothing_searched_warning` failed, as intended. The edited `rg` returned exit 2, empty stdout and byte-identical warning stderr; its `--type-list` and `-t rust` search outputs matched too. **B avoided one additional compile per suite.** Its reader finished close to clean Cargo and well behind retained Cargo on both suites. One A/B observation does not establish a repeatable wall-time gain.
+
+**Historical debug comparison (`9eee0a9f`), not an A/B baseline.** The first verified parent install on ripgrep was `cfg-if` for integration (61 calls versus 62 clean); `ignore` installed nothing (17 calls in both). Reader / clean / retained walls were 35.42 / 31.86 / 3.59 s for integration and 14.23 / 12.35 / 0.072 s for `ignore`. Those are debug-driver measurements, not release timings.
 
 ### Earlier shared-storage trial: two-suite totals
 
