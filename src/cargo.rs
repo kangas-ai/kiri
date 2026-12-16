@@ -305,16 +305,26 @@ fi
 exec /usr/bin/date "$@"
 "#;
 
-pub fn scripts(work: &Path) -> Result<()> {
-    for (name, code) in [
-        ("watch", WATCH),
-        ("record", RUNNER),
-        ("date", DATE),
-        ("leaf", crate::leaves::CLIENT),
-    ] {
+// Bump when a change to invocation construction, sandbox semantics, captured
+// outputs, or manifest interpretation makes old compiler results incompatible.
+// Client packaging, logging, and verified export I/O are not compiler inputs.
+const BUILD_CONTRACT: &str = "kiri/configured-build/1";
+const BUILD_SCRIPTS: [(&str, &str); 4] = [
+    ("watch", WATCH),
+    ("record", RUNNER),
+    ("date", DATE),
+    ("leaf", crate::leaves::CLIENT),
+];
+
+pub fn scripts(work: &Path) -> Result<Blob> {
+    for (name, code) in BUILD_SCRIPTS {
         policy::install(work, name, code)?;
     }
-    Ok(())
+    build_contract(BUILD_CONTRACT, &BUILD_SCRIPTS)
+}
+
+fn build_contract(version: &str, scripts: &[(&str, &str)]) -> Result<Blob> {
+    Blob::of(&(version, scripts))
 }
 
 // Read only regular files in dedicated scratch. A workspace-controlled link must
@@ -685,6 +695,27 @@ pub fn hash_outputs(work: &Path, names: &BTreeSet<String>) -> Result<BTreeMap<St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn configured_contract_binds_version_and_each_installed_script() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        fs::create_dir(tmp.path().join("pilot"))?;
+        let actual = scripts(tmp.path())?;
+        assert_eq!(actual, build_contract(BUILD_CONTRACT, &BUILD_SCRIPTS)?);
+        assert_ne!(actual.hash, build_contract(&format!("{BUILD_CONTRACT}.next"), &BUILD_SCRIPTS)?.hash);
+        for (i, (name, code)) in BUILD_SCRIPTS.into_iter().enumerate() {
+            assert_eq!(fs::read(tmp.path().join("pilot").join(name))?, code.as_bytes());
+            let mut changed = BUILD_SCRIPTS;
+            let renamed = format!("{name}-renamed");
+            changed[i] = (&renamed, code);
+            assert_ne!(actual.hash, build_contract(BUILD_CONTRACT, &changed)?.hash, "name of {name}");
+            let edited = format!("{code}\n");
+            changed[i] = (name, &edited);
+            assert_ne!(actual.hash, build_contract(BUILD_CONTRACT, &changed)?.hash, "contents of {name}");
+        }
+        Ok(())
+    }
+
     #[test]
     fn listing_and_running_share_the_compilation_but_not_runtime_arguments() -> Result<()> {
         let tests = parse("test --workspace --tests")?;

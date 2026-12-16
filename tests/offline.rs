@@ -465,6 +465,54 @@ fn no_run_exports_test_programs_on_publish_and_hit() -> Result<()> {
     Ok(())
 }
 
+// libtest prints a summary starting with `test result:` as well as one line per verdict.
+fn named_verdicts(stdout: &str) -> Vec<&str> {
+    stdout
+        .lines()
+        .filter(|line| line.starts_with("test ") && !line.starts_with("test result:"))
+        .collect()
+}
+
+fn build_ids(stats: &Value) -> Result<(cargo_kiri::Blob, cargo_kiri::Blob)> {
+    let read = |key: &str| -> Result<cargo_kiri::Blob> {
+        let id: cargo_kiri::Blob =
+            serde_json::from_value(stats[key].clone()).with_context(|| format!("invalid {key}"))?;
+        id.validate()?;
+        Ok(id)
+    };
+    Ok((read("recipe")?, read("manifest")?))
+}
+
+#[test]
+fn configured_gate_evidence_rejects_extra_verdicts_and_missing_identities() -> Result<()> {
+    let green = "test sum ... ok";
+    let red = "test deliberate_failure ... FAILED";
+    assert_eq!(
+        named_verdicts(&format!("running 1 test\n{red}\n\ntest result: FAILED.")),
+        [red]
+    );
+    for stdout in [
+        format!("{green}\n{red}"),
+        format!("{red}\n{red}"),
+        String::new(),
+    ] {
+        assert_ne!(named_verdicts(&stdout), [red]);
+    }
+    let id = cargo_kiri::Blob::bytes(b"fixture");
+    let valid = serde_json::json!({"recipe":id,"manifest":id});
+    assert_eq!(build_ids(&valid)?, (id.clone(), id));
+    for key in ["recipe", "manifest"] {
+        let mut bad = valid.clone();
+        bad.as_object_mut().unwrap().remove(key);
+        assert!(build_ids(&bad).is_err());
+        bad[key] = Value::Null;
+        assert!(build_ids(&bad).is_err());
+        bad[key] = serde_json::json!({"hash":"not a digest","size":0});
+        assert!(build_ids(&bad).is_err());
+    }
+    Ok(())
+}
+
 // Each arm snapshots the same configured checkout into fresh private scratch.
 #[test]
 #[ignore = "requires isolated Linux ARM64 runner with the verified pilot SDK mounted"]
@@ -482,9 +530,20 @@ fn configured_source_is_preserved_and_bound() -> Result<()> {
     fs::write(&path, text)?;
     // The clean arm and the replayed harness must actually see the reviewed
     // file at its original path; hashing it and then omitting it is not parity.
-    fs::write(src.join("app/src/lib.rs"), format!("#[test] fn sum() {{ assert_eq!(std::fs::read_to_string(\"/src/.cargo/config.toml\").unwrap(), {text:?}); }}"))?;
-    let invoke = |role: &str, control: bool| -> Result<_> {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_cargo-kiri"));
+    fs::write(src.join("app/src/lib.rs"), format!("#[test] fn sum() {{ assert_eq!(std::fs::read_to_string(\"/src/.cargo/config.toml\").unwrap(), {text:?}); }}\n#[test] fn deliberate_failure() {{ panic!() }}"))?;
+    // Linux ELF ignores trailing data outside its loadable segments. This
+    // changes the client's file digest without changing any executable code.
+    let original = Path::new(env!("CARGO_BIN_EXE_cargo-kiri"));
+    let repacked = tmp.path().join("cargo-kiri");
+    let size = fs::copy(original, &repacked)?;
+    use std::io::Write;
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&repacked)?
+        .write_all(b"Kiri offline qualification\n")?;
+    assert!(repacked.metadata()?.len() > size);
+    let invoke = |client: &Path, role: &str, control: bool, test: &str| -> Result<_> {
+        let mut cmd = Command::new(client);
         cmd.env_clear()
             .env("KIRI_PROOF_SOURCE", &src)
             .env("KIRI_PROOF_CACHE", &store)
@@ -501,7 +560,7 @@ fn configured_source_is_preserved_and_bound() -> Result<()> {
         if control {
             cmd.arg("--kiri-control");
         }
-        let out = cmd.output()?;
+        let out = cmd.args(["--", "--exact", test]).output()?;
         let log = String::from_utf8(out.stderr)?;
         let stats: Value = serde_json::from_str(
             log.lines()
@@ -509,26 +568,46 @@ fn configured_source_is_preserved_and_bound() -> Result<()> {
                 .find_map(|s| s.strip_prefix("KIRI "))
                 .context("missing metrics")?,
         )?;
-        Ok((out.status.success(), String::from_utf8(out.stdout)?, stats))
+        Ok((out.status.code(), String::from_utf8(out.stdout)?, stats))
     };
-    for (role, control, expected) in [
-        ("writer", true, "uncached-cargo"),
-        ("writer", false, "published"),
-        ("reader", false, "hit"),
+    let (code, stdout, control) = invoke(original, "writer", true, "sum")?;
+    let green = "test sum ... ok";
+    assert_eq!(code, Some(0), "{control}");
+    assert_eq!(named_verdicts(&stdout), [green]);
+    assert_eq!(control["outcome"], "uncached-cargo");
+    let (code, stdout, seed) = invoke(original, "writer", false, "sum")?;
+    assert_eq!(code, Some(0), "{seed}");
+    assert_eq!(named_verdicts(&stdout), [green]);
+    assert_eq!(seed["outcome"], "published");
+    let seed_ids = build_ids(&seed)?;
+    for (role, test, expected_code, verdict) in [
+        // Same role and arguments as the seed; only the client bytes differ.
+        ("writer", "sum", 0, green),
+        // The reader sees the configured file and freshly runs only the requested test.
+        ("reader", "sum", 0, green),
+        (
+            "reader",
+            "deliberate_failure",
+            101,
+            "test deliberate_failure ... FAILED",
+        ),
     ] {
-        let (ok, stdout, stats) = invoke(role, control)?;
-        assert!(ok && stdout.contains("test sum ... ok"), "{stats}");
-        assert_eq!(stats["outcome"], expected);
-        if role == "reader" {
-            assert_eq!(stats["compiles"], 0);
-        }
+        let (code, stdout, replay) = invoke(&repacked, role, false, test)?;
+        assert_eq!(code, Some(expected_code), "{replay}");
+        assert_eq!(named_verdicts(&stdout), [verdict]);
+        assert_eq!(replay["outcome"], "hit");
+        assert_eq!(build_ids(&replay)?, seed_ids);
+        assert_eq!(replay["compiles"], 0);
+        assert_eq!(replay["launched"], 1);
     }
     fs::write(&path, format!("{text}# byte change\n"))?;
-    let (ok, _, stats) = invoke("reader", false)?;
-    assert!(!ok && stats["outcome"] == "failed");
+    let (code, stdout, stats) = invoke(&repacked, "reader", false, "sum")?;
+    assert!(code == Some(1) && named_verdicts(&stdout).is_empty() && stats["outcome"] == "failed");
+    assert_eq!(stats["reason"], "reader-cache-miss");
     fs::write(path, "[target.aarch64-unknown-linux-gnu]\nrustflags=[]\n")?;
-    let (ok, stdout, stats) = invoke("writer", false)?;
-    assert!(!ok && !stdout.contains("test sum") && stats["outcome"] == "failed");
+    let (code, stdout, stats) = invoke(&repacked, "writer", false, "sum")?;
+    assert!(code == Some(1) && named_verdicts(&stdout).is_empty() && stats["outcome"] == "failed");
+    assert_eq!(stats["reason"], "unsupported root Cargo config");
     Ok(())
 }
 
