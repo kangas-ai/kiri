@@ -10,7 +10,7 @@ Inspired by Chromium’s [Siso](https://chromium.googlesource.com/build/+/refs/h
 
 **Across machines**, a trusted runner can share what it built. Kiri looks up the requested build in an *action cache* (AC). A matching entry tells it which files it needs; the *content-addressable store* (CAS) holds those files by digest. A fresh runner can fetch and verify the test executable, then run it locally. For example, if you need to run a cached test executable, Kiri can fetch it without first downloading every intermediate library from the build.
 
-**For work that still needs compiling**, remote execution (RE) is a separate option we’re developing. The idea is to send a compiler invocation and its inputs to a worker and get the output back through the same cache. Kiri has run a small Rust dependency graph on [remote workers](docs/remote-execution.md). We’re developing support for compiler actions from real Cargo workspaces, starting with a NativeLink integration test. Connecting a cache alone still leaves compilation on your machine.
+**For work that still needs compiling**, Kiri has demonstrated hybrid remote execution on a real Cargo workload. In one [NativeLink build](docs/results.md#remote-execution-which-actions-ran-on-workers), workers ran 252 compiler invocations and the coordinator ran 470 locally. None of the 179 workspace units ran remotely in that trial. The [public RE guide](docs/remote-execution.md) shows what you can reproduce today; the experimental workspace client is not the default build path. Connecting a shared cache alone does not dispatch a compiler.
 
 ## Try it locally on Linux
 
