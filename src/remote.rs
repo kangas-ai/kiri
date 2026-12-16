@@ -1,6 +1,6 @@
 //! Storage-only REAPI. One persistent authenticated channel; no execution client.
 use crate::{proto as p, Blob};
-use anyhow::{anyhow, ensure, Result};
+use anyhow::{anyhow, ensure, Context, Result};
 use futures_util::{stream, StreamExt, TryStreamExt};
 use prost::Message;
 use sha2::{Digest, Sha256};
@@ -28,6 +28,8 @@ const SMALL: u64 = 512 << 10;
 const BODY_LIMIT: usize = (16 << 20) - 5;
 const WINDOW: usize = 8;
 const TIMEOUT: Duration = Duration::from_secs(600);
+// Static context is safe for the CLI to print; preserve inner RPC statuses separately.
+const CLIENT_DEADLINE: &str = "storage client deadline exceeded";
 const GET: &str = "/build.bazel.remote.execution.v2.ActionCache/GetActionResult";
 const UPDATE: &str = "/build.bazel.remote.execution.v2.ActionCache/UpdateActionResult";
 const FIND: &str = "/build.bazel.remote.execution.v2.ContentAddressableStorage/FindMissingBlobs";
@@ -298,7 +300,8 @@ impl Remote {
                 ProstCodec::<I, O>::default(),
             ),
         )
-        .await??;
+        .await
+        .context(CLIENT_DEADLINE)??;
         Ok(reply.into_inner())
     }
     /// Execution-instance AC read keyed by the actual Command/input Action, never index(recipe).
@@ -442,7 +445,8 @@ impl Remote {
                 if chunk[0].size > SMALL {
                     let key = &chunk[0];
                     return tokio::time::timeout(TIMEOUT, self.upload(&slot, key, &files[key]))
-                        .await?;
+                        .await
+                        .context(CLIENT_DEADLINE)?;
                 }
                 let mut pending = BTreeSet::new();
                 let mut items = Vec::new();
@@ -558,7 +562,8 @@ impl Remote {
                 if chunk[0].size > SMALL {
                     let key = &chunk[0];
                     return tokio::time::timeout(TIMEOUT, self.download(&slot, key, &files[key]))
-                        .await?;
+                        .await
+                        .context(CLIENT_DEADLINE)?;
                 }
                 let response: p::BatchReadResponse =
                     self.unary_in(&slot, BATCH_GET, self.many(&chunk)).await?;

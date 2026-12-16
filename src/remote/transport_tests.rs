@@ -11,6 +11,7 @@ use tonic::{codegen::http, server, Response, Status};
 
 #[derive(Default)]
 struct Peer {
+    stall_read: bool,
     calls: Mutex<Vec<String>>,
     peak: AtomicU64,
     active: AtomicU64,
@@ -26,13 +27,19 @@ impl<I, O, F: FnMut(I) -> O> server::UnaryService<I> for Unary<F> {
         ready(Ok(Response::new((self.0)(req.into_inner()))))
     }
 }
-struct ReadParts(Vec<Result<p::Chunk, Status>>);
+struct ReadParts(Vec<Result<p::Chunk, Status>>, bool);
 impl server::ServerStreamingService<p::Read> for ReadParts {
     type Response = p::Chunk;
-    type ResponseStream = stream::Iter<std::vec::IntoIter<Result<p::Chunk, Status>>>;
+    type ResponseStream = stream::BoxStream<'static, Result<p::Chunk, Status>>;
     type Future = Ready<Result<Response<Self::ResponseStream>, Status>>;
     fn call(&mut self, _: Request<p::Read>) -> Self::Future {
-        ready(Ok(Response::new(stream::iter(std::mem::take(&mut self.0)))))
+        let parts = stream::iter(std::mem::take(&mut self.0));
+        let parts = if self.1 {
+            parts.chain(stream::pending()).boxed()
+        } else {
+            parts.boxed()
+        };
+        ready(Ok(Response::new(parts)))
     }
 }
 struct Early(i64);
@@ -102,7 +109,7 @@ async fn dispatch(
         }
         "/google.bytestream.ByteStream/Read" => {
             server::Grpc::new(ProstCodec::default())
-                .server_streaming(ReadParts(peer.read.clone()), req)
+                .server_streaming(ReadParts(peer.read.clone(), peer.stall_read), req)
                 .await
         }
         "/google.bytestream.ByteStream/Write" => {
@@ -284,6 +291,45 @@ async fn bytestream_verifies_completion_before_counting_or_exposing_data() -> Re
     }
     Ok(())
 }
+#[tokio::test]
+async fn stalled_read_reports_client_deadline_without_installing_a_partial_object() -> Result<()> {
+    let (remote, _) = client(
+        Peer {
+            read: vec![Ok(p::Chunk { data: vec![7; 17] })],
+            stall_read: true,
+            ..Peer::default()
+        },
+        false,
+    );
+    let tmp = tempfile::tempdir()?;
+    let out = tmp.path().join("output");
+    let files = BTreeMap::from([(Blob::bytes(&vec![7; SMALL as usize + 1]), out.clone())]);
+    let fetch = tokio::spawn(async move { remote.fetch(&files).await });
+    // Advance the clock only after the actual reader has staged the prefix.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            for entry in fs::read_dir(tmp.path())? {
+                if entry?.metadata()?.len() == 17 {
+                    return Ok::<_, anyhow::Error>(());
+                }
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await??;
+    assert!(!out.exists());
+    tokio::time::pause();
+    tokio::time::advance(TIMEOUT).await;
+    let err = fetch.await?.unwrap_err();
+    assert!(err.downcast_ref::<tokio::time::error::Elapsed>().is_some());
+    assert_eq!(fs::read_dir(tmp.path())?.count(), 0);
+    assert_eq!(
+        err.downcast_ref::<&'static str>(),
+        Some(&"storage client deadline exceeded")
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn racing_bytestream_writer_needs_exact_ack() -> Result<()> {
     let bytes = vec![42; 4 << 20];
