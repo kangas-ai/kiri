@@ -37,6 +37,12 @@ To isolate placement and the installed-file digest check, run `cargo test --rele
 
 Disable remote execution in both networked arms. Pin the source, toolchain, target, features, profile, jobs, hardware and disk. Compare workspace members, target kinds, features, profiles and runnable outputs before ranking times. If one implementation also restores intermediates, report their cost as part of the end-to-end strategy, not as evidence of a slower transport.
 
+## Match the runner, not just Cargo’s job count
+
+`CARGO_BUILD_JOBS=8` limits Cargo’s job budget; it does not make an uncapped 32-vCPU host equivalent to an 8-vCPU host. Record the machine class, effective CPU and memory limits, disk throughput and competing load. For a build-only baseline, use the same source, logical source and target paths, compiler, linker and profile, then compare the program inventory. Time publication, export and fresh tests separately. If the Kiri arm adds remote workers, disclose their capacity and cost rather than describing the arms as equal compute.
+
+For a fresh-runner measurement, start with an empty local target and say **which revision populated the shared cache**. An exact-revision restore and a first build after a parent-only seed answer different questions. Time to a usable export includes its final verification and installation, not just an index hit or an internal “ready” milestone.
+
 ## Workloads and reporting
 
 - Separate first publication, identical restore, leaf edit and shared-dependency edit. Include calibration cost for learned units. A fresh client against a populated server isn't cold storage.

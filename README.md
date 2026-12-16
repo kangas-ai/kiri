@@ -63,7 +63,7 @@ By default, Kiri uses **workspace mode**: Cargo builds the targets you ask for, 
 
 **Unit mode** (`--kiri-units`) caches individual compiler outputs. Suppose a test uses two libraries and you edit just one. Kiri can fetch the unchanged library and rebuild the edited one and the test. It learns the compiler commands from Cargo, so the first build does extra work. This mode is experimental and currently limited to [selected native `test --lib` builds](docs/planner.md#where-the-model-stops).
 
-Our first priority for 1.0 is reuse **after an edit**: if only the application changed, an empty runner should not have to compile its unchanged dependencies. A Linux ARM64 development fixture has demonstrated this for one registry crate. That is not a general workspace speedup. See [what was reused after an edit](docs/results.md#what-can-an-empty-runner-reuse-after-an-edit), including where plain Cargo is still faster.
+Our first priority for 1.0 is reuse **after an edit**: if only the application changed, an empty runner should not have to compile its unchanged dependencies. In a [Linux ARM64 ripgrep trial](docs/results.md#first-edit-with-only-the-parent-on-private-disk), a release build of Kiri restored `regex-syntax` from the parent after an edit. That saved one additional compile in each of two suites, with the same fresh test outcomes as Cargo. The empty runner finished slightly ahead of clean Cargo in both suites, but one observation per suite does not establish a repeatable speedup. Cargo with a retained target was faster in both.
 
 ## Platform support
 
