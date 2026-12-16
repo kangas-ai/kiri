@@ -91,7 +91,7 @@ fn source_language_is_positive_not_a_macro_blacklist() {
 #[test]
 fn unknown_or_duplicate_arguments_never_hit() {
     let args = "--crate-name leaf --edition=2021 leaf/src/lib.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --crate-type lib --emit=dep-info,metadata,link -C embed-bitcode=no -C codegen-units=1 -C debuginfo=2 -C metadata=abcd -C extra-filename=-abcd --out-dir /target/debug/deps -L dependency=/target/debug/deps".split_whitespace().map(str::to_owned).collect::<Vec<_>>();
-    assert!(call(&args).is_some());
+    assert!(call(args.iter().map(String::as_str), super::OUT).is_ok());
     for tail in [
         "@file",
         "--emit=llvm-ir",
@@ -111,6 +111,9 @@ fn unknown_or_duplicate_arguments_never_hit() {
     ] {
         let mut bad = args.clone();
         bad.extend(tail.split_whitespace().map(str::to_owned));
-        assert!(call(&bad).is_none(), "{tail}");
+        assert!(
+            call(bad.iter().map(String::as_str), super::OUT).is_err(),
+            "{tail}"
+        );
     }
 }

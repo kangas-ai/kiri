@@ -539,7 +539,7 @@ async fn linux_run(start: Instant, argv: &[String], args: &[String]) -> Result<b
                 &driver,
                 &req,
             ))?;
-            leaves::build(&remote, &policy, work, &req, &realm, &source).await?
+            leaves::build(&remote, &policy, work, &req, &realm, &source, explain).await?
         } else {
             if req.op == "build" && req.flags == ["--workspace", "--tests", "--profile", "smol"] {
                 eprintln!(

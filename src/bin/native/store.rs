@@ -1,8 +1,5 @@
 //! The existing private disk AC -> verified record -> verified payload path.
-use super::{
-    identity::CACHE,
-    shape::{Call, OUT},
-};
+use super::{identity::CACHE, shape::Call, OUT};
 use crate::{disk, local};
 use anyhow::{ensure, Context, Result};
 use cargo_kiri::Blob;
@@ -68,17 +65,16 @@ fn file(dir: &Path, name: &str, bytes: &[u8], files: &mut BTreeMap<Blob, PathBuf
 pub(super) async fn publish(
     db: &disk::Remote,
     key: &Blob,
-    call: &Call,
+    call: &Call<'_>,
     stderr: &[u8],
 ) -> Result<()> {
     verify_output_dirs()?;
     let out = Path::new(OUT);
     let actual = fs::read_dir(out)?
         .map(|e| {
-            Ok(e?
-                .file_name()
+            e?.file_name()
                 .into_string()
-                .map_err(|_| anyhow::anyhow!("product name"))?)
+                .map_err(|_| anyhow::anyhow!("product name"))
         })
         .collect::<Result<BTreeSet<String>>>()?;
     ensure!(
@@ -120,7 +116,11 @@ pub(super) async fn publish(
 /// No target output or diagnostic is exposed until the entire hit is verified.
 /// Commit only to vacant names in the exclusive Cargo target; undo any links
 /// made by this invocation before falling back. Staging is never a CAS inode.
-pub(super) async fn restore(db: &disk::Remote, key: &Blob, call: &Call) -> Result<Option<Vec<u8>>> {
+pub(super) async fn restore(
+    db: &disk::Remote,
+    key: &Blob,
+    call: &Call<'_>,
+) -> Result<Option<Vec<u8>>> {
     let Some(manifest) = db.lookup(key).await? else {
         return Ok(None);
     };

@@ -1,5 +1,5 @@
 //! Positive source and command languages. No inferred closure from dep-info.
-use std::{collections::BTreeSet, path::PathBuf};
+use std::{collections::BTreeSet, path::Path};
 
 fn ident(s: &str) -> bool {
     s.as_bytes()
@@ -103,42 +103,80 @@ pub(super) fn simple_source(bytes: &[u8]) -> bool {
     true
 }
 
-pub(super) const OUT: &str = "/target/debug/deps";
-pub(super) struct Call {
-    pub source: PathBuf,
-    pub name: String,
+/// Admission view only. Cache identity and execution still use the original argv.
+pub(super) struct Call<'a> {
+    pub source: &'a Path,
+    pub name: &'a str,
     pub names: [String; 3],
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Decline {
+    Layout,
+    Unsupported,
+    Duplicate,
+    Missing,
+}
+impl std::fmt::Display for Decline {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Layout => "unsupported source, output, or dependency layout",
+            Self::Unsupported => "unsupported compiler option or operand",
+            Self::Duplicate => "duplicate compiler option",
+            Self::Missing => "missing compiler option or operand",
+        })
+    }
+}
+impl std::error::Error for Decline {}
 
-pub(super) fn call(args: &[String]) -> Option<Call> {
-    let mut seen = BTreeSet::<String>::new();
+pub(super) fn call<'a>(
+    mut i: impl Iterator<Item = &'a str>,
+    out: &str,
+) -> Result<Call<'a>, Decline> {
+    let mut seen = BTreeSet::new();
     let (mut source, mut name, mut suffix) = (None, None, None);
-    let mut i = args.iter().map(String::as_str);
     while let Some(arg) = i.next() {
         let key = match arg {
             "--crate-name" => {
-                let n = i.next()?;
+                let n = i.next().ok_or(Decline::Missing)?;
                 if !ident(n) || n.len() > 64 {
-                    return None;
+                    return Err(Decline::Unsupported);
                 }
                 name = Some(n);
                 arg
             }
-            "--crate-type" if i.next()? == "lib" => arg,
+            "--crate-type" if i.next().ok_or(Decline::Missing)? == "lib" => arg,
             "--edition=2021" | "--edition=2024" => "edition",
             "--error-format=json" | "--emit=dep-info,metadata,link" => arg,
             "--json=diagnostic-rendered-ansi,artifacts,future-incompat"
             | "--json=diagnostic-rendered-ansi,artifacts" => "json",
-            "--out-dir" if i.next()? == OUT => arg,
-            "-L" if i.next()? == "dependency=/target/debug/deps" => arg,
-            "--check-cfg" => match i.next()? {
+            "--out-dir" => {
+                if i.next().ok_or(Decline::Missing)? != out {
+                    return Err(Decline::Layout);
+                }
+                arg
+            }
+            "-L" => {
+                if i.next()
+                    .ok_or(Decline::Missing)?
+                    .strip_prefix("dependency=")
+                    != Some(out)
+                {
+                    return Err(Decline::Layout);
+                }
+                arg
+            }
+            "--check-cfg" => match i.next().ok_or(Decline::Missing)? {
                 "cfg(docsrs,test)" => "docsrs",
                 "cfg(feature, values())" => "features",
-                _ => return None,
+                _ => return Err(Decline::Unsupported),
             },
-            "--cap-lints" if i.next()? == "allow" => arg,
+            "--cap-lints" if i.next().ok_or(Decline::Missing)? == "allow" => arg,
             "-C" => {
-                let (k, v) = i.next()?.split_once('=')?;
+                let (k, v) = i
+                    .next()
+                    .ok_or(Decline::Missing)?
+                    .split_once('=')
+                    .ok_or(Decline::Unsupported)?;
                 let hex = |s: &str| {
                     !s.is_empty()
                         && s.len() <= 32
@@ -153,7 +191,7 @@ pub(super) fn call(args: &[String]) -> Option<Call> {
                     ("extra-filename", v) if v.strip_prefix('-').is_some_and(hex) => {
                         suffix = Some(v);
                     }
-                    _ => return None,
+                    _ => return Err(Decline::Unsupported),
                 }
                 k
             }
@@ -165,10 +203,10 @@ pub(super) fn call(args: &[String]) -> Option<Call> {
                 source = Some(s);
                 "source"
             }
-            _ => return None,
+            _ => return Err(Decline::Unsupported),
         };
-        if !seen.insert(key.to_owned()) {
-            return None;
+        if !seen.insert(key) {
+            return Err(Decline::Duplicate);
         }
     }
     for key in [
@@ -183,14 +221,14 @@ pub(super) fn call(args: &[String]) -> Option<Call> {
         "codegen-units",
     ] {
         if !seen.contains(key) {
-            return None;
+            return Err(Decline::Missing);
         }
     }
-    let name = name?;
-    let stem = format!("{}{}", name, suffix?);
-    Some(Call {
-        name: name.into(),
-        source: source?.into(),
+    let name = name.ok_or(Decline::Missing)?;
+    let stem = format!("{}{}", name, suffix.ok_or(Decline::Missing)?);
+    Ok(Call {
+        name,
+        source: Path::new(source.ok_or(Decline::Missing)?),
         names: [
             format!("{stem}.d"),
             format!("lib{stem}.rmeta"),
