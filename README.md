@@ -1,6 +1,6 @@
 # Kiri
 
-Kiri is a Cargo subcommand that lets fresh CI runners reuse Rust build outputs through the [Remote Execution API (REAPI)](https://github.com/bazelbuild/remote-apis). Cargo still resolves your dependencies; there’s no second set of build rules.
+Kiri is a Cargo subcommand that lets you reuse Rust build outputs through the [Remote Execution API (REAPI)](https://github.com/bazelbuild/remote-apis). Cargo still resolves your dependencies; there’s no second set of build rules.
 
 Inspired by Chromium’s [Siso](https://chromium.googlesource.com/build/+/refs/heads/main/siso/README.md), Kiri checks what it can reuse before deciding where to compile the rest. You can start locally without a server, share verified outputs through a remote cache, or experiment with remote compilation.
 
