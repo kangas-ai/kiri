@@ -4,6 +4,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      cargo_owned_only:
+        description: Run only the Cargo-owned workspace acceptance
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -29,4 +34,7 @@ jobs:
           & "$bin/cargo.exe" fetch --locked
           "KIRI_TOOL_BIN=$bin" >> $env:GITHUB_ENV
       - name: Install archive and exercise native host trust boundary
+        if: ${{ !inputs.cargo_owned_only }}
         run: ./scripts/check-native-windows.ps1
+      - name: Compare native Cargo-owned workspace edits with clean Cargo
+        run: ./scripts/check-native-windows.ps1 -CargoOwned
