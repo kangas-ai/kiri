@@ -156,6 +156,7 @@ fn plan(inputs: &Path) -> Result<(Lock, Tree)> {
     let tools = scan(&rust, false)?;
     for tool in [
         "bin/sh",
+        "bin/bash",
         "usr/bin/cc",
         "usr/bin/ld",
         "usr/bin/ar",

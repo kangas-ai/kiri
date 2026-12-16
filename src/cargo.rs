@@ -239,7 +239,9 @@ pub fn allowed(key: &str) -> bool {
         )
 }
 
-const WATCH: &str = r#"#!/bin/sh
+// dash drops Cargo's CARGO_BIN_EXE_<hyphenated-name> before rustc sees it.
+// Bash -p preserves the exec environment without sourcing BASH_ENV or importing functions.
+const WATCH: &str = r#"#!/bin/bash -p
 set -eu
 first=0
 if [ "${1:-}" = __kiri_locked_first ]; then first=1; shift; fi
