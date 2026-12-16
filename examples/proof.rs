@@ -12,6 +12,10 @@ use std::{
 mod common;
 use common::fixture;
 
+#[cfg(unix)]
+#[path = "proof/workspace_harness.rs"]
+mod workspace_harness;
+
 fn trial(bin: &Path, expected: &str, verdict: &str, args: &[String], file: &Path) -> Result<()> {
     ensure!(
         bin.is_absolute() && bin.canonicalize()? == bin,
@@ -243,6 +247,11 @@ fn main() -> Result<()> {
         [op,path,variant] if op == "fixture" => fixture(Path::new(path),variant),
         [op,bin,outcome,verdict,file,rest @ ..] if op == "trial" => trial(Path::new(bin),outcome,verdict,rest,Path::new(file)),
         [op,rest @ ..] if op == "compare" => compare(rest),
-        _ => bail!("proof fixture NEW_DIR VARIANT | trial BIN OUTCOME VERDICT NEW_RECEIPT ARGS... | compare WRITER READER [CONTROL]"),
+        #[cfg(unix)]
+        [op,scope,export,install,worker] if op == "workspace-harness" => {
+            println!("{}", workspace_harness::compare(scope, export.as_ref(),install.as_ref(),worker.as_ref())?);
+            Ok(())
+        },
+        _ => bail!("proof fixture NEW_DIR VARIANT | trial BIN OUTCOME VERDICT NEW_RECEIPT ARGS... | compare WRITER READER [CONTROL] | workspace-harness local-comparison EXPORT INSTALL WORKER"),
     }
 }
