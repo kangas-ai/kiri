@@ -1,8 +1,8 @@
 # Kiri
 
-Kiri is an experimental Rust build accelerator for Cargo, inspired by [Siso](https://chromium.googlesource.com/build/+/refs/heads/main/siso/README.md). Kiri grew out of experience running remote builds for Chromium.
+Kiri is a Cargo subcommand for reusing Rust build outputs on fresh runners. It works with a shared action cache and content-addressable storage; remote compilation is experimental. The design is inspired by Chromium’s [Siso](https://chromium.googlesource.com/build/+/refs/heads/main/siso/README.md): avoid unnecessary work before deciding where to run the rest.
 
-Kiri aims to avoid unnecessary compiler work before deciding where to run the rest. Cargo still resolves your dependencies; there’s no second set of build rules. You can start on one machine without a server. With a configured shared cache, a fresh runner can reuse a verified test executable, but it always runs the test again. Sending compiler jobs to remote workers is a separate, experimental feature.
+Cargo still resolves your dependencies; there’s no second set of build rules. You can start on one machine without a server. With a configured shared cache, a fresh runner can reuse a verified test executable, but it always runs the test again. Sending compiler jobs to remote workers is a separate, experimental feature.
 
 ## How it works
 
