@@ -358,6 +358,54 @@ fn no_run_exports_test_programs_on_publish_and_hit() -> Result<()> {
     Ok(())
 }
 
+// libtest prints a summary starting with `test result:` as well as one line per verdict.
+fn named_verdicts(stdout: &str) -> Vec<&str> {
+    stdout
+        .lines()
+        .filter(|line| line.starts_with("test ") && !line.starts_with("test result:"))
+        .collect()
+}
+
+fn build_ids(stats: &Value) -> Result<(cargo_kiri::Blob, cargo_kiri::Blob)> {
+    let read = |key: &str| -> Result<cargo_kiri::Blob> {
+        let id: cargo_kiri::Blob =
+            serde_json::from_value(stats[key].clone()).with_context(|| format!("invalid {key}"))?;
+        id.validate()?;
+        Ok(id)
+    };
+    Ok((read("recipe")?, read("manifest")?))
+}
+
+#[test]
+fn configured_gate_evidence_rejects_extra_verdicts_and_missing_identities() -> Result<()> {
+    let green = "test sum ... ok";
+    let red = "test deliberate_failure ... FAILED";
+    assert_eq!(
+        named_verdicts(&format!("running 1 test\n{red}\n\ntest result: FAILED.")),
+        [red]
+    );
+    for stdout in [
+        format!("{green}\n{red}"),
+        format!("{red}\n{red}"),
+        String::new(),
+    ] {
+        assert_ne!(named_verdicts(&stdout), [red]);
+    }
+    let id = cargo_kiri::Blob::bytes(b"fixture");
+    let valid = serde_json::json!({"recipe":id,"manifest":id});
+    assert_eq!(build_ids(&valid)?, (id.clone(), id));
+    for key in ["recipe", "manifest"] {
+        let mut bad = valid.clone();
+        bad.as_object_mut().unwrap().remove(key);
+        assert!(build_ids(&bad).is_err());
+        bad[key] = Value::Null;
+        assert!(build_ids(&bad).is_err());
+        bad[key] = serde_json::json!({"hash":"not a digest","size":0});
+        assert!(build_ids(&bad).is_err());
+    }
+    Ok(())
+}
+
 // Each arm snapshots the same configured checkout into fresh private scratch.
 #[test]
 #[ignore = "requires isolated Linux ARM64 runner with the verified pilot SDK mounted"]
@@ -416,43 +464,42 @@ fn configured_source_is_preserved_and_bound() -> Result<()> {
         Ok((out.status.code(), String::from_utf8(out.stdout)?, stats))
     };
     let (code, stdout, control) = invoke(original, "writer", true, "sum")?;
-    assert!(
-        code == Some(0) && stdout.contains("test sum ... ok"),
-        "{control}"
-    );
+    let green = "test sum ... ok";
+    assert_eq!(code, Some(0), "{control}");
+    assert_eq!(named_verdicts(&stdout), [green]);
     assert_eq!(control["outcome"], "uncached-cargo");
     let (code, stdout, seed) = invoke(original, "writer", false, "sum")?;
-    assert!(
-        code == Some(0) && stdout.contains("test sum ... ok"),
-        "{seed}"
-    );
+    assert_eq!(code, Some(0), "{seed}");
+    assert_eq!(named_verdicts(&stdout), [green]);
     assert_eq!(seed["outcome"], "published");
-    // Same role, source, SDK, policy and harness arguments; only client bytes differ.
-    let (code, stdout, hit) = invoke(&repacked, "writer", false, "sum")?;
-    assert!(
-        code == Some(0) && stdout.contains("test sum ... ok"),
-        "{hit}"
-    );
-    // Replay a different test from the very same program: never reuse the verdict.
-    let (code, stdout, failed_test) = invoke(&repacked, "reader", false, "deliberate_failure")?;
-    assert!(
-        code == Some(101) && stdout.contains("test deliberate_failure ... FAILED"),
-        "{failed_test}"
-    );
-    for replay in [hit, failed_test] {
+    let seed_ids = build_ids(&seed)?;
+    for (role, test, expected_code, verdict) in [
+        // Same role and arguments as the seed; only the client bytes differ.
+        ("writer", "sum", 0, green),
+        // The reader sees the configured file and freshly runs only the requested test.
+        ("reader", "sum", 0, green),
+        (
+            "reader",
+            "deliberate_failure",
+            101,
+            "test deliberate_failure ... FAILED",
+        ),
+    ] {
+        let (code, stdout, replay) = invoke(&repacked, role, false, test)?;
+        assert_eq!(code, Some(expected_code), "{replay}");
+        assert_eq!(named_verdicts(&stdout), [verdict]);
         assert_eq!(replay["outcome"], "hit");
-        assert_eq!(replay["recipe"], seed["recipe"]);
-        assert_eq!(replay["manifest"], seed["manifest"]);
+        assert_eq!(build_ids(&replay)?, seed_ids);
         assert_eq!(replay["compiles"], 0);
         assert_eq!(replay["launched"], 1);
     }
     fs::write(&path, format!("{text}# byte change\n"))?;
     let (code, stdout, stats) = invoke(&repacked, "reader", false, "sum")?;
-    assert!(code == Some(1) && !stdout.contains("test sum") && stats["outcome"] == "failed");
+    assert!(code == Some(1) && named_verdicts(&stdout).is_empty() && stats["outcome"] == "failed");
     assert_eq!(stats["reason"], "reader-cache-miss");
     fs::write(path, "[target.aarch64-unknown-linux-gnu]\nrustflags=[]\n")?;
     let (code, stdout, stats) = invoke(&repacked, "writer", false, "sum")?;
-    assert!(code == Some(1) && !stdout.contains("test sum") && stats["outcome"] == "failed");
+    assert!(code == Some(1) && named_verdicts(&stdout).is_empty() && stats["outcome"] == "failed");
     assert_eq!(stats["reason"], "unsupported root Cargo config");
     Ok(())
 }
